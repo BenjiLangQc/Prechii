@@ -28,6 +28,7 @@
 
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
 
+#include "common/cityhash.h"
 #include "common/assert.h"
 #include "common/dkb_frame_trace.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
@@ -1439,7 +1440,8 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func, bool is_in
     }
 
     if (OcarinaTemporalEnabled()) {
-        TrackOcarinaDraw(pipeline->ShaderHashes()[1], is_indexed, is_indirect);
+        TrackOcarinaDraw(pipeline->ShaderHashes()[1], is_indexed, is_indirect,
+                         pipeline->DynamicVertexBoneSlots());
     }
     TracePendingCpuWrites(false, pipeline->ShaderHashes());
     TraceRenderState(is_indexed, "configured", texture_cache.GetFramebuffer());
@@ -2111,7 +2113,8 @@ bool RasterizerVulkan::TryUnlendDraw(bool is_indexed, u32 instance_count) {
         const BufferArena::Collect collect{draw.half.commands};
         pipeline->ConfigureBack(is_indexed, draw.half, UnlendCapture());
     }
-    draw.ocarina = CaptureOcarinaFacts(pipeline->ShaderHashes()[1], is_indexed, false);
+    draw.ocarina = CaptureOcarinaFacts(pipeline->DynamicVertexBoneSlots(),
+                                       pipeline->ShaderHashes()[1], is_indexed, false);
     buffer_cache.NoteWorkRecorded(false);
     lock.unlock();
     draw.half.stamp = buffer_cache_runtime.Arena().CloseCollected();
@@ -5153,15 +5156,16 @@ bool RasterizerVulkan::OcarinaTemporalEnabled() const {
     return *oot_backend != VideoCommon::OcarinaUpscaleBackend::Native;
 }
 
-void RasterizerVulkan::TrackOcarinaDraw(u64 shader_hash, bool is_indexed, bool is_indirect) {
+void RasterizerVulkan::TrackOcarinaDraw(u64 shader_hash, bool is_indexed, bool is_indirect,
+                                        u32 bone_slots) {
+    TraceOcarinaSkinnedDraw(shader_hash, is_indexed, is_indirect);
     if (const auto* color = OcarinaCameraTarget()) {
         if (const auto camera = CaptureOcarinaCamera()) {
             ApplyOcarinaCamera(*color, *camera, gpu_memory);
         }
     }
-    if (shader_hash == 0x28c6e527634f814aULL && is_indexed && !is_indirect &&
-        oot_actor.frame != render_trace_frame) {
-        if (const auto actor = CaptureOcarinaActor()) {
+    if (is_indexed && !is_indirect) {
+        if (const auto actor = CaptureOcarinaActor(bone_slots)) {
             ApplyOcarinaActor(*actor);
         }
     }
@@ -5222,17 +5226,12 @@ void RasterizerVulkan::ApplyOcarinaCamera(const ImageView& color, const OcarinaC
     oot_motion.previous = camera.previous;
 }
 
-void RasterizerVulkan::ApplyOcarinaActor(const OcarinaActorPose& pose) {
-    oot_previous_actor = oot_actor;
-    oot_actor = pose;
-    oot_actor.frame = render_trace_frame;
-}
 
 void RasterizerVulkan::ApplyOcarinaFacts(const OcarinaDrawFacts& facts) {
     if (!OcarinaTemporalEnabled()) {
         return;
     }
-    if (facts.actor && oot_actor.frame != render_trace_frame) {
+    if (facts.actor) {
         ApplyOcarinaActor(*facts.actor);
     }
     if (facts.camera) {
@@ -5274,7 +5273,7 @@ void RasterizerVulkan::UpdateOcarinaJitter() {
 }
 
 std::unique_ptr<RasterizerVulkan::OcarinaDrawFacts> RasterizerVulkan::CaptureOcarinaFacts(
-    u64 shader_hash, bool is_indexed, bool is_indirect) {
+    u32 bone_slots, u64 shader_hash, bool is_indexed, bool is_indirect) {
     constexpr u64 ocarina_program = 0x0400486024DEC000ULL;
     if (program_id != ocarina_program) {
         return nullptr;
@@ -5294,8 +5293,9 @@ std::unique_ptr<RasterizerVulkan::OcarinaDrawFacts> RasterizerVulkan::CaptureOca
             take().camera = std::move(*camera);
         }
     }
-    if (shader_hash == 0x28c6e527634f814aULL && is_indexed && !is_indirect) {
-        if (auto actor = CaptureOcarinaActor()) {
+    TraceOcarinaSkinnedDraw(shader_hash, is_indexed, is_indirect);
+    if (is_indexed && !is_indirect) {
+        if (auto actor = CaptureOcarinaActor(bone_slots)) {
             take().actor = std::move(*actor);
         }
     }
@@ -5322,62 +5322,311 @@ std::optional<RasterizerVulkan::OcarinaCameraFacts> RasterizerVulkan::CaptureOca
     return camera;
 }
 
-/// Capture the skinning pose of the recognized Link draw, for frame-to-frame motion.
-std::optional<RasterizerVulkan::OcarinaActorPose> RasterizerVulkan::CaptureOcarinaActor() {
+void RasterizerVulkan::TraceOcarinaSkinnedDraw(u64 shader_hash, bool is_indexed, bool is_indirect) {
+    static const bool enabled = [] {
+        const char* value = std::getenv("PRECHII_ACTOR_TRACE");
+        return value != nullptr && value[0] == '1';
+    }();
+    // Two consecutive frames every 600, so the next frame shows which bindings stay put
+    if (!enabled || render_trace_frame % 600 > 1) {
+        return;
+    }
+    static u64 logged_frame{};
+    static u32 logged_lines{};
+    if (logged_frame != render_trace_frame) {
+        logged_frame = render_trace_frame;
+        logged_lines = 0;
+    }
+    if (logged_lines >= 400) {
+        return;
+    }
+    const auto& regs = maxwell3d->regs;
+    // Skinned-looking: an integer attribute (joint indices in any width), or vertices the GPU
+    // wrote (skinned by a compute pass). Only draws into a color target with depth.
+    const auto is_integer = [](VkFormat format) {
+        switch (format) {
+        case VK_FORMAT_R8_UINT: case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8B8A8_UINT:
+        case VK_FORMAT_R16_UINT: case VK_FORMAT_R16G16_UINT: case VK_FORMAT_R16G16B16A16_UINT:
+        case VK_FORMAT_R32_UINT: case VK_FORMAT_R32G32_UINT: case VK_FORMAT_R32G32B32A32_UINT:
+        case VK_FORMAT_R8_SINT: case VK_FORMAT_R8G8B8A8_SINT: case VK_FORMAT_R16G16B16A16_SINT:
+            return true;
+        default:
+            return false;
+        }
+    };
+    bool integer_attribute{};
+    for (u32 location = 0; location < 16; ++location) {
+        const auto& attrib = regs.vertex_attrib_format[location];
+        if (!attrib.constant &&
+            is_integer(MaxwellToVK::VertexFormat(device, attrib.type, attrib.size))) {
+            integer_attribute = true;
+            break;
+        }
+    }
+    bool gpu_vertices{};
+    if (const auto& vstream = regs.vertex_streams[0]; vstream.IsEnabled()) {
+        if (const auto device_vertices = gpu_memory->GpuToCpuAddress(vstream.Address())) {
+            gpu_vertices = buffer_cache.IsRegionGpuModified(*device_vertices, 4096);
+        }
+    }
+    const auto& scene_targets = texture_cache.GetRenderTargets();
+    if ((!integer_attribute && !gpu_vertices) || !scene_targets.depth_buffer_id) {
+        return;
+    }
+    {
+        // One line per mesh and program a frame
+        static std::unordered_set<u64> seen;
+        static u64 seen_frame{};
+        if (seen_frame != render_trace_frame) {
+            seen_frame = render_trace_frame;
+            seen.clear();
+        }
+        const auto& d = maxwell3d->draw_manager.draw_state;
+        const u64 mesh_key = shader_hash ^ (regs.vertex_streams[0].Address() * 0x9E3779B97F4A7C15ULL) ^
+                             (u64{d.index_buffer.count} << 40) ^ d.index_buffer.IndexStart();
+        if (!seen.insert(mesh_key).second) {
+            return;
+        }
+    }
+    ++logged_lines;
+    const auto& draw = maxwell3d->draw_manager.draw_state;
+    const auto& stream = regs.vertex_streams[0];
+    std::string attributes;
+    for (u32 location = 0; location < 16; ++location) {
+        const auto& attrib = regs.vertex_attrib_format[location];
+        if (attrib.constant) {
+            continue;
+        }
+        attributes += fmt::format(" a{}=b{}+{}:{}", location, attrib.buffer.Value(),
+                                  attrib.offset.Value(),
+                                  static_cast<u32>(MaxwellToVK::VertexFormat(device, attrib.type,
+                                                                            attrib.size)));
+    }
+    std::string bindings;
+    std::array<f32, 3> origin{};
+    buffer_cache.ForEachBoundBuffer(false, [&](u32 stage, bool storage, u32 index, bool,
+                                               const auto& binding, u32 size, const auto*, u32) {
+        if (stage != 0) {
+            return;
+        }
+        bindings += fmt::format(" {}{}={:#x}/{}{}", storage ? "s" : "c", index, binding.device_addr, size,
+                                buffer_cache.IsRegionGpuModified(binding.device_addr, size) ? "g"
+                                                                                           : "");
+        if (!storage && index == 4 && size >= 0x40 + 3 * sizeof(f32)) {
+            device_memory.ReadBlockUnsafe(binding.device_addr + 0x40, origin.data(),
+                                          3 * sizeof(f32));
+        }
+    });
+    const auto& targets = texture_cache.GetRenderTargets();
+    std::string target = "none";
+    if (targets.color_buffer_ids[0]) {
+        const auto& color = texture_cache.GetImageView(targets.color_buffer_ids[0]);
+        target = fmt::format("{}x{}f{}", color.size.width, color.size.height,
+                             static_cast<u32>(color.format));
+    }
+    LOG_INFO(Render_Vulkan,
+             "Actor trace frame {}: vs={:016x} indexed={} indirect={} count={} isize={} "
+             "istart={:#x} base={} vstream={:#x} stride={} inst={} gpuvtx={} target={} depth={} "
+             "origin=({:.3f},{:.3f},{:.3f}){}{}",
+             render_trace_frame, shader_hash, is_indexed, is_indirect,
+             is_indexed ? draw.index_buffer.count : draw.vertex_buffer.count,
+             is_indexed ? draw.index_buffer.FormatSizeInBytes() : 0,
+             is_indexed ? draw.index_buffer.IndexStart() : 0, draw.base_index, stream.Address(),
+             stream.stride.Value(), regs.vertex_stream_instances.IsInstancingEnabled(0),
+             gpu_vertices, target, targets.depth_buffer_id ? 1 : 0, origin[0], origin[1], origin[2],
+             attributes, bindings);
+}
+
+/// Capture the pose of a skinned draw into the scene (Link's parts, NPCs, animals): any vertex
+/// layout with joint indices and weights in buffer 0, and bones in a vertex constant buffer the
+/// shader indexes at a computed offset (`bone_slots`).
+std::optional<RasterizerVulkan::OcarinaActorPose> RasterizerVulkan::CaptureOcarinaActor(
+    u32 bone_slots) {
     const auto& regs = maxwell3d->regs;
     const auto& draw = maxwell3d->draw_manager.draw_state;
     const auto& stream = regs.vertex_streams[0];
-    if (draw.index_buffer.count != 9702 || draw.index_buffer.FormatSizeInBytes() != 2 ||
-        !stream.IsEnabled() || stream.stride != 48 || regs.vertex_stream_instances.IsInstancingEnabled(0)) {
+    const u32 index_size = draw.index_buffer.FormatSizeInBytes();
+    if (bone_slots == 0 || (index_size != 2 && index_size != 4) || draw.index_buffer.count == 0 ||
+        draw.index_buffer.count > 0x40000 || !stream.IsEnabled() || stream.stride == 0 ||
+        stream.stride > 256 || regs.vertex_stream_instances.IsInstancingEnabled(0)) {
         return std::nullopt;
     }
-    const auto attribute = [&](u32 location, VkFormat format, u32 offset) {
-        const auto& attrib = regs.vertex_attrib_format[location];
-        return attrib.buffer == 0 && !attrib.constant && attrib.offset == offset &&
-            MaxwellToVK::VertexFormat(device, attrib.type, attrib.size) == format;
-    };
-    if (!attribute(0, VK_FORMAT_R32G32B32_SFLOAT, 0) ||
-        !attribute(4, VK_FORMAT_R8G8B8A8_UNORM, 40) || !attribute(5, VK_FORMAT_R8G8B8A8_UNORM, 44) ||
-        !attribute(6, VK_FORMAT_R16G16B16A16_UINT, 12) || !attribute(7, VK_FORMAT_R16G16B16A16_UINT, 20)) {
+    // Only the scene's passes: its color target with depth (not shadows or reflections)
+    if (regs.rt[0].format != Tegra::RenderTargetFormat::B10G11R11_FLOAT || regs.zeta_enable == 0) {
         return std::nullopt;
+    }
+    const auto attribute = [&](u32 location) -> std::optional<std::pair<VkFormat, u32>> {
+        const auto& attrib = regs.vertex_attrib_format[location];
+        if (attrib.constant || attrib.buffer != 0) {
+            return std::nullopt;
+        }
+        return std::pair{MaxwellToVK::VertexFormat(device, attrib.type, attrib.size),
+                         static_cast<u32>(attrib.offset)};
+    };
+    const auto joint_components = [](VkFormat format) -> u32 {
+        switch (format) {
+        case VK_FORMAT_R8_UINT: case VK_FORMAT_R16_UINT: return 1;
+        case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R16G16_UINT: return 2;
+        case VK_FORMAT_R8G8B8A8_UINT: case VK_FORMAT_R16G16B16A16_UINT: return 4;
+        default: return 0;
+        }
+    };
+    const auto weight_components = [](VkFormat format) -> u32 {
+        switch (format) {
+        case VK_FORMAT_R8_UNORM: case VK_FORMAT_R16_UNORM: return 1;
+        case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R16G16_UNORM: return 2;
+        case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R16G16B16A16_UNORM: return 4;
+        default: return 0;
+        }
+    };
+    const auto position = attribute(0);
+    const auto weights = attribute(4);
+    const auto joints = attribute(6);
+    if (!position || position->first != VK_FORMAT_R32G32B32_SFLOAT || !weights || !joints) {
+        return std::nullopt;
+    }
+    const u32 joint_count =
+        std::min(joint_components(joints->first), weight_components(weights->first));
+    if (joint_count == 0) {
+        return std::nullopt;
+    }
+    OcarinaActorLayout layout{
+        .stride = stream.stride,
+        .position_offset = position->second,
+        .joints_format = joints->first,
+        .joints_offset = joints->second,
+        .weights_format = weights->first,
+        .weights_offset = weights->second,
+        .extra_joints_format = joints->first,
+        .extra_joints_offset = joints->second,
+        .extra_weights_format = weights->first,
+        .extra_weights_offset = weights->second,
+        .joint_count = joint_count,
+        .extra_count = 0,
+    };
+    const auto extra_weights = attribute(5);
+    const auto extra_joints = attribute(7);
+    if (extra_weights && extra_joints) {
+        const u32 extra_count = std::min(joint_components(extra_joints->first),
+                                         weight_components(extra_weights->first));
+        if (extra_count != 0) {
+            layout.extra_joints_format = extra_joints->first;
+            layout.extra_joints_offset = extra_joints->second;
+            layout.extra_weights_format = extra_weights->first;
+            layout.extra_weights_offset = extra_weights->second;
+            layout.extra_count = extra_count;
+        }
     }
 
     OcarinaActorPose pose{
         .channel = gpu_memory,
         .vertex = stream.Address(),
         .indices = draw.index_buffer.IndexStart(),
+        .index_count = draw.index_buffer.count,
+        .index_size = index_size,
         .base_vertex = static_cast<s32>(draw.base_index),
+        .layout = layout,
     };
-    bool origin_found{}, bones_found{};
+    bool origin_found{};
+    u32 bones_size{};
+    u64 bones_address{};
     buffer_cache.ForEachBoundBuffer(false, [&](u32 stage, bool storage, u32 index, bool,
-                                                const auto& binding, u32 size, const auto*, u32) {
-        if (stage != 0 || storage || (index != 4 && index != 6) ||
-            buffer_cache.IsRegionGpuModified(binding.device_addr, size)) {
+                                               const auto& binding, u32 size, const auto*, u32) {
+        if (stage != 0 || storage || buffer_cache.IsRegionGpuModified(binding.device_addr, size)) {
             return;
         }
         if (index == 4 && size >= 0x40 + 3 * sizeof(f32)) {
-            device_memory.ReadBlockUnsafe(binding.device_addr + 0x40, pose.origin.data(), 3 * sizeof(f32));
+            device_memory.ReadBlockUnsafe(binding.device_addr + 0x40, pose.origin.data(),
+                                          3 * sizeof(f32));
             origin_found = true;
         }
-        if (index == 6 && size == 13568) {
-            device_memory.ReadBlockUnsafe(binding.device_addr, pose.bones.data(), sizeof(pose.bones));
-            bones_found = true;
+        // Of the bone candidates, the larger: a palette, not the few words some programs keep
+        // in the other slot
+        if (index < 32 && (bone_slots >> index) & 1 && size >= 48 && size > bones_size) {
+            bones_size = size;
+            bones_address = binding.device_addr;
         }
     });
-    if (!origin_found || !bones_found) {
+    if (!origin_found || bones_size == 0) {
         return std::nullopt;
     }
+    // A character's parts read the same bones this frame: capture them once
+    if (oot_frame_bones_frame != render_trace_frame) {
+        oot_frame_bones.clear();
+        oot_frame_bones_frame = render_trace_frame;
+    }
+    auto& shared_bones = oot_frame_bones[bones_address];
+    if (!shared_bones) {
+        // 3x4 matrices of 48 bytes; a bank holds at most 64 KiB
+        const u32 bone_count = std::min<u32>(bones_size, 0x10000) / 48;
+        auto bones = std::make_shared<std::vector<f32>>(size_t{bone_count} * 12);
+        device_memory.ReadBlockUnsafe(bones_address, bones->data(), bones->size() * sizeof(f32));
+        shared_bones = std::move(bones);
+    }
+    pose.bones = shared_bones;
+    pose.bones_address = bones_address;
     return pose;
 }
 
-/// Read the shared mesh only when both poses refer to the same vertex and index buffers.
-void RasterizerVulkan::ReadOcarinaActor(OcarinaActorMesh& mesh) {
-    const auto& now = oot_actor;
-    const auto& before = oot_previous_actor;
-    if (now.frame != render_trace_frame || before.frame + 1 != now.frame ||
-        now.channel != gpu_memory || before.channel != now.channel || now.vertex != before.vertex ||
-        now.indices != before.indices || now.base_vertex != before.base_vertex) {
+void RasterizerVulkan::ApplyOcarinaActor(const OcarinaActorPose& pose) {
+    if (oot_actors_frame != render_trace_frame) {
+        if (oot_actors_frame + 1 == render_trace_frame) {
+            oot_previous_actors = std::move(oot_actors);
+        } else {
+            oot_previous_actors.clear();
+        }
+        oot_actors.clear();
+        oot_actors_frame = render_trace_frame;
+    }
+    // The depth pre-pass and the color pass draw the same mesh with the same bones: keep one
+    constexpr size_t MaxActors = 128;
+    if (oot_actors.size() >= MaxActors ||
+        std::ranges::any_of(oot_actors, [&](const OcarinaActorPose& known) {
+            return known.channel == pose.channel && known.vertex == pose.vertex &&
+                   known.indices == pose.indices && known.index_count == pose.index_count &&
+                   known.base_vertex == pose.base_vertex &&
+                   known.bones_address == pose.bones_address;
+        })) {
         return;
+    }
+    oot_actors.push_back(pose);
+    oot_actors.back().frame = render_trace_frame;
+}
+
+size_t RasterizerVulkan::OcarinaMeshKeyHash::operator()(const OcarinaMeshKey& key) const noexcept {
+    return static_cast<size_t>(Common::Hash128to64(
+        {key.vertex ^ (u64{key.index_count} << 40) ^ (u64{key.stride} << 32),
+         key.indices ^ (static_cast<u64>(static_cast<u32>(key.base_vertex)) << 24) ^ key.index_size ^
+             reinterpret_cast<uintptr_t>(key.channel)}));
+}
+
+/// The mesh of a skinned draw, from the cache or read from guest memory (`read_bytes` grows by
+/// what was read). A cached mesh is read again every 300 frames and replaced if it changed;
+/// one unused for 600 frames is dropped.
+std::shared_ptr<const OcarinaActorMeshData> RasterizerVulkan::OcarinaMesh(
+    const OcarinaActorPose& pose, size_t& read_bytes) {
+    constexpr u64 RecheckFrames = 300;
+    constexpr u64 DropFrames = 600;
+    constexpr size_t MaxReadBytes = size_t{16} << 20; // read in all for one frame
+    if (render_trace_frame % DropFrames == 0) {
+        std::erase_if(oot_meshes, [this](const auto& entry) {
+            return render_trace_frame - entry.second.used_frame > DropFrames;
+        });
+    }
+    const OcarinaMeshKey key{
+        .channel = pose.channel,
+        .vertex = pose.vertex,
+        .indices = pose.indices,
+        .index_count = pose.index_count,
+        .index_size = pose.index_size,
+        .base_vertex = pose.base_vertex,
+        .stride = pose.layout.stride,
+    };
+    auto& cached = oot_meshes[key];
+    cached.used_frame = render_trace_frame;
+    if (cached.data && cached.data->layout == pose.layout &&
+        render_trace_frame - cached.read_frame < RecheckFrames) {
+        return cached.data;
     }
     const auto read = [&](GPUVAddr address, void* dst, size_t size) {
         if (!gpu_memory->IsContinuousRange(address, size) ||
@@ -5392,27 +5641,115 @@ void RasterizerVulkan::ReadOcarinaActor(OcarinaActorMesh& mesh) {
         gpu_memory->ReadBlockUnsafe(address, dst, size);
         return true;
     };
-    constexpr size_t index_count = 9702;
-    constexpr size_t stride = 48;
-    std::vector<u16> indices(index_count);
-    if (!read(now.indices, indices.data(), indices.size() * sizeof(u16))) {
-        return;
+    std::vector<u32> indices(pose.index_count);
+    if (pose.index_size == 2) {
+        std::vector<u16> narrow(pose.index_count);
+        if (!read(pose.indices, narrow.data(), narrow.size() * sizeof(u16))) {
+            return nullptr;
+        }
+        std::ranges::copy(narrow, indices.begin());
+    } else if (!read(pose.indices, indices.data(), indices.size() * sizeof(u32))) {
+        return nullptr;
     }
     const auto [minimum, maximum] = std::ranges::minmax(indices);
-    const s64 first = static_cast<s64>(now.base_vertex) + minimum;
-    const u32 vertex_count = static_cast<u32>(maximum) - minimum + 1;
-    if (first < 0 || first > (1 << 20) || vertex_count > 16384) {
-        return;
+    const s64 first = static_cast<s64>(pose.base_vertex) + minimum;
+    const u64 vertex_count = u64{maximum} - minimum + 1;
+    const u32 stride = pose.layout.stride;
+    if (first < 0 || first > (1 << 22) || vertex_count > 65536 ||
+        read_bytes + vertex_count * stride > MaxReadBytes) {
+        return nullptr;
     }
     std::vector<u8> vertices(vertex_count * stride);
-    if (!read(now.vertex + first * stride, vertices.data(), vertices.size())) {
-        return;
+    if (!read(pose.vertex + static_cast<u64>(first) * stride, vertices.data(), vertices.size())) {
+        return nullptr;
     }
-    for (u16& index : indices) {
+    read_bytes += vertices.size() + indices.size() * pose.index_size;
+    for (u32& index : indices) {
         index -= minimum;
     }
+    cached.read_frame = render_trace_frame;
+    // Keep the old object while nothing changed, so the replay's GPU copy of it stays in use
+    if (cached.data && cached.data->layout == pose.layout && cached.data->vertices == vertices &&
+        cached.data->indices == indices) {
+        return cached.data;
+    }
+    cached.data = std::make_shared<const OcarinaActorMeshData>(OcarinaActorMeshData{
+        .layout = pose.layout,
+        .vertices = std::move(vertices),
+        .indices = std::move(indices),
+    });
+    return cached.data;
+}
 
-    mesh = {std::move(vertices), std::move(indices), now.origin, before.origin, now.bones, before.bones};
+/// Pair this frame's skinned draws with last frame's poses of the same mesh. Instances of one
+/// mesh (two dogs) are told apart by their bones: a character's bones move little in a frame,
+/// so each takes the previous pose nearest to its own, and a pose goes to one draw at most.
+void RasterizerVulkan::ReadOcarinaActors(std::vector<OcarinaActorMesh>& actors) {
+    if (oot_actors_frame != render_trace_frame || oot_actors.empty() ||
+        oot_previous_actors.empty()) {
+        return;
+    }
+    const auto same_mesh = [](const OcarinaActorPose& a, const OcarinaActorPose& b) {
+        return a.channel == b.channel && a.vertex == b.vertex && a.indices == b.indices &&
+               a.index_count == b.index_count && a.base_vertex == b.base_vertex &&
+               a.layout == b.layout;
+    };
+    const auto distance = [](const std::vector<f32>& a, const std::vector<f32>& b) {
+        if (&a == &b) {
+            return 0.0;
+        }
+        const size_t count = std::min(a.size(), b.size());
+        f64 sum{};
+        for (size_t i = 0; i < count; ++i) {
+            const f64 d = f64{a[i]} - f64{b[i]};
+            sum += d * d;
+        }
+        return sum;
+    };
+    std::vector<bool> taken(oot_previous_actors.size());
+    size_t vertex_bytes{}; // read from guest memory this frame
+    for (const OcarinaActorPose& now : oot_actors) {
+        if (now.channel != gpu_memory) {
+            continue;
+        }
+        size_t best = oot_previous_actors.size();
+        f64 best_distance = std::numeric_limits<f64>::infinity();
+        for (size_t i = 0; i < oot_previous_actors.size(); ++i) {
+            const OcarinaActorPose& before = oot_previous_actors[i];
+            if (taken[i] || !same_mesh(now, before) || !now.bones || !before.bones ||
+                before.bones->size() != now.bones->size()) {
+                continue;
+            }
+            const f64 d = distance(*now.bones, *before.bones);
+            if (d < best_distance) {
+                best_distance = d;
+                best = i;
+            }
+        }
+        if (best == oot_previous_actors.size()) {
+            continue; // New this frame (spawned, or its mesh changed): camera motion
+        }
+        taken[best] = true;
+        const OcarinaActorPose& before = oot_previous_actors[best];
+        const auto mesh = OcarinaMesh(now, vertex_bytes);
+        if (!mesh) {
+            continue;
+        }
+        actors.push_back(OcarinaActorMesh{
+            .mesh = mesh,
+            .current_origin = now.origin,
+            .previous_origin = before.origin,
+            .current_bones = now.bones,
+            .previous_bones = before.bones,
+        });
+    }
+    if (render_trace_frame % 600 == 0) {
+        LOG_INFO(Render_Vulkan,
+                 "Actor motion, frame {}: {} skinned draws in the scene, {} with last frame's pose "
+                 "replayed ({} KiB of meshes read from guest memory, {} meshes cached)",
+                 render_trace_frame, oot_actors.size(), actors.size(), vertex_bytes >> 10,
+                 oot_meshes.size());
+    }
 }
 
 /// Track the scene depth on its reader dispatch, or try to replace a recognized upscale dispatch.
@@ -5555,8 +5892,8 @@ bool RasterizerVulkan::TryOcarinaUpscale(const ComputePipeline& pipeline, u64 na
         return fail("unsupported storage format");
     }
     // Without Link's pose the mesh stays empty and the motion comes from the camera alone.
-    OcarinaActorMesh mesh{};
-    ReadOcarinaActor(mesh);
+    std::vector<OcarinaActorMesh> actors;
+    ReadOcarinaActors(actors);
     try {
         const auto target_view =
             target.StorageView(Shader::TextureType::Color2D, Shader::ImageFormat::Typeless, false);
@@ -5581,7 +5918,7 @@ bool RasterizerVulkan::TryOcarinaUpscale(const ComputePipeline& pipeline, u64 na
                                                            : target_extent;
         const bool recorded = oot_live_dlss->Record(color_view, depth.DepthView(), target_view,
                                                    extent, output_extent, target_extent, oot_motion.current,
-                                                   oot_motion.previous, mesh, depth.ImageHandle(),
+                                                   oot_motion.previous, actors, depth.ImageHandle(),
                                                    render_trace_frame, jitter,
                                                    {depth.size.width, depth.size.height});
         if (!recorded) {

@@ -2,12 +2,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <array>
+#include <numeric>
+#include <span>
+#include <unordered_map>
 #include <cmath>
 #include <chrono>
 #include <cstring>
 #include <cstdlib>
 #include <optional>
 
+#include "common/alignment.h"
 #include "common/logging.h"
 #include "common/settings.h"
 #include "video_core/ocarina_camera.h"
@@ -74,36 +79,26 @@ struct ActorTransforms {
     std::array<f32, 2> jitter; ///< the scene's viewport offset this frame (render pixels)
 };
 
-vk::Buffer UploadActorData(MemoryAllocator& allocator, std::span<const std::byte> data,
-                           VkBufferUsageFlags usage) {
-    auto buffer = allocator.CreateBuffer(VkBufferCreateInfo{
-        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-        .size = data.size(),
-        .usage = usage,
-        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-    }, MemoryUsage::Upload);
-    std::memcpy(buffer.Mapped().data(), data.data(), data.size());
-    buffer.Flush();
-    return buffer;
-}
+struct ActorDrawConstants {
+    std::array<f32, 4> current_origin;
+    std::array<f32, 4> previous_origin;
+    u32 current_base;
+    u32 previous_base;
+    u32 current_count;
+    u32 previous_count;
+    u32 joint_count;
+    u32 extra_count;
+    u32 depth_tolerance;
+};
+static_assert(sizeof(ActorDrawConstants) == 60);
 
+/// Replays the frame's skinned draws with both poses into the motion image, over the camera
+/// motion. Kept per frame slot: its render pass, framebuffer and one pipeline per vertex layout
+/// last, and its buffers grow to the largest frame.
 class ActorOverlay {
 public:
-    ActorOverlay(const Device& device, MemoryAllocator& allocator, const OcarinaActorMesh& mesh,
-                 const ActorTransforms& transforms, VkImageView depth_view, VkSampler sampler,
-                 VkImageView motion_view, VkExtent2D extent_)
-        : extent{extent_}, jitter{transforms.jitter},
-          index_count{static_cast<u32>(mesh.indices.size())}, vertex_bytes{mesh.vertices.size()},
-          vertices{UploadActorData(allocator, std::as_bytes(std::span{mesh.vertices}),
-                                   VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)},
-          indices{UploadActorData(allocator, std::as_bytes(std::span{mesh.indices}),
-                                  VK_BUFFER_USAGE_INDEX_BUFFER_BIT)},
-          current{UploadActorData(allocator, std::as_bytes(std::span{mesh.current_bones}),
-                                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)},
-          previous{UploadActorData(allocator, std::as_bytes(std::span{mesh.previous_bones}),
-                                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)},
-          uniform{UploadActorData(allocator, std::as_bytes(std::span{&transforms, 1}),
-                                  VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)} {
+    ActorOverlay(const Device& device, VkImageView motion_view, VkExtent2D extent_)
+        : extent{extent_} {
         const auto& logical = device.GetLogical();
         const std::array bindings{
             VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT},
@@ -131,29 +126,13 @@ public:
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
             .descriptorPool = *descriptor_pool, .descriptorSetCount = 1, .pSetLayouts = &raw_layout,
         });
-        const VkDescriptorSet set = sets[0];
-        const std::array buffers{
-            VkDescriptorBufferInfo{*current, 0, VK_WHOLE_SIZE},
-            VkDescriptorBufferInfo{*previous, 0, VK_WHOLE_SIZE},
-            VkDescriptorBufferInfo{*uniform, 0, VK_WHOLE_SIZE},
-        };
-        const VkDescriptorImageInfo depth{sampler, depth_view, VK_IMAGE_LAYOUT_GENERAL};
-        const std::array writes{
-            VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1,
-                                 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &buffers[0]},
-            VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1, 0, 1,
-                                 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &buffers[1]},
-            VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 2, 0, 1,
-                                 VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &buffers[2]},
-            VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 3, 0, 1,
-                                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &depth},
-        };
-        logical.UpdateDescriptorSets(writes, {});
-        const VkPushConstantRange depth_range{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(u32)};
+        const VkPushConstantRange draw_range{
+            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+            sizeof(ActorDrawConstants)};
         layout = logical.CreatePipelineLayout({
             .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
             .setLayoutCount = 1, .pSetLayouts = &raw_layout,
-            .pushConstantRangeCount = 1, .pPushConstantRanges = &depth_range,
+            .pushConstantRangeCount = 1, .pPushConstantRanges = &draw_range,
         });
 
         const VkAttachmentDescription attachment{
@@ -178,33 +157,118 @@ public:
             .renderPass = *render_pass, .attachmentCount = 1, .pAttachments = &motion_view,
             .width = extent.width, .height = extent.height, .layers = 1,
         });
-        pipeline = MakePipeline(logical);
+        vertex_module = logical.CreateShaderModule({
+            .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+            .codeSize = sizeof(OCARINA_ACTOR_MOTION_VERT_SPV), .pCode = std::data(OCARINA_ACTOR_MOTION_VERT_SPV),
+        });
+        fragment_module = logical.CreateShaderModule({
+            .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+            .codeSize = sizeof(OCARINA_ACTOR_MOTION_FRAG_SPV), .pCode = std::data(OCARINA_ACTOR_MOTION_FRAG_SPV),
+        });
     }
 
-    /// Reuse the mesh and update the two poses only while the vertex and index data still match.
-    bool Update(const Device& device, const OcarinaActorMesh& mesh,
-                const ActorTransforms& transforms, VkImageView depth_view, VkSampler sampler) {
-        const auto vertex_data = std::as_bytes(std::span{mesh.vertices});
-        const auto index_data = std::as_bytes(std::span{mesh.indices});
-        if (vertex_data.size() != vertex_bytes || mesh.indices.size() != index_count) {
+    /// Uploads this frame's draws; false when there is nothing to draw.
+    bool Update(const Device& device, MemoryAllocator& allocator,
+                std::span<const OcarinaActorMesh> actors, const ActorTransforms& transforms,
+                VkImageView depth_view, VkSampler sampler) {
+        ++updates;
+        std::vector<f32> current_bones;
+        std::vector<f32> previous_bones;
+        // A character's parts share their bones: one copy each per frame
+        std::unordered_map<const std::vector<f32>*, u32> current_bases;
+        std::unordered_map<const std::vector<f32>*, u32> previous_bases;
+        const auto bones_base = [](std::vector<f32>& all, auto& bases,
+                                   const std::vector<f32>& bones) {
+            const auto [it, added] = bases.try_emplace(&bones, static_cast<u32>(all.size() / 12));
+            if (added) {
+                all.insert(all.end(), bones.begin(), bones.end());
+            }
+            return it->second;
+        };
+        draws.clear();
+        for (const OcarinaActorMesh& actor : actors) {
+            if (!actor.mesh || actor.mesh->indices.empty() || actor.mesh->vertices.empty() ||
+                !actor.current_bones || !actor.previous_bones || actor.current_bones->empty() ||
+                actor.previous_bones->empty()) {
+                continue;
+            }
+            const vk::Pipeline* const pipeline = PipelineFor(device, actor.mesh->layout);
+            if (pipeline == nullptr) {
+                continue;
+            }
+            const GpuMesh& mesh = MeshFor(allocator, actor.mesh);
+            draws.push_back(DrawCall{
+                .pipeline = **pipeline,
+                .vertices = *mesh.vertices,
+                .indices = *mesh.indices,
+                .index_count = static_cast<u32>(actor.mesh->indices.size()),
+                .constants{
+                    .current_origin = actor.current_origin,
+                    .previous_origin = actor.previous_origin,
+                    .current_base = bones_base(current_bones, current_bases, *actor.current_bones),
+                    .previous_base =
+                        bones_base(previous_bones, previous_bases, *actor.previous_bones),
+                    .current_count = static_cast<u32>(actor.current_bones->size() / 12),
+                    .previous_count = static_cast<u32>(actor.previous_bones->size() / 12),
+                    .joint_count = actor.mesh->layout.joint_count,
+                    .extra_count = actor.mesh->layout.extra_count,
+                    // Depth matches in the captured replay leveled off at this tolerance.
+                    .depth_tolerance = 16,
+                },
+            });
+        }
+        // Meshes no frame used for a while: this slot's commands that drew them have ended
+        constexpr u64 DropUpdates = 600;
+        std::erase_if(meshes, [this](const auto& entry) {
+            return updates - entry.second.used > DropUpdates;
+        });
+        if (draws.empty()) {
             return false;
         }
-        const auto upload = [](vk::Buffer& buffer, std::span<const std::byte> data) {
+        bool rebound = false;
+        const auto upload = [&](vk::Buffer& buffer, size_t& capacity, std::span<const std::byte> data,
+                                VkBufferUsageFlags usage) {
+            if (data.size() > capacity) {
+                capacity = std::max<size_t>(data.size() * 3 / 2, 64 << 10);
+                buffer = allocator.CreateBuffer(VkBufferCreateInfo{
+                    .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                    .size = capacity,
+                    .usage = usage,
+                    .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                }, MemoryUsage::Upload);
+                rebound = true;
+            }
             std::memcpy(buffer.Mapped().data(), data.data(), data.size());
             buffer.Flush();
         };
-        upload(vertices, vertex_data);
-        upload(indices, index_data);
-        upload(current, std::as_bytes(std::span{mesh.current_bones}));
-        upload(previous, std::as_bytes(std::span{mesh.previous_bones}));
-        upload(uniform, std::as_bytes(std::span{&transforms, 1}));
+        upload(current, current_capacity, std::as_bytes(std::span{current_bones}),
+               VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        upload(previous, previous_capacity, std::as_bytes(std::span{previous_bones}),
+               VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        upload(uniform, uniform_capacity, std::as_bytes(std::span{&transforms, 1}),
+               VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
         jitter = transforms.jitter;
+
+        const VkDescriptorSet set = sets[0];
         const VkDescriptorImageInfo depth{sampler, depth_view, VK_IMAGE_LAYOUT_GENERAL};
-        const VkWriteDescriptorSet write{
-            VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sets[0], 3, 0, 1,
-            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &depth,
+        const std::array buffers{
+            VkDescriptorBufferInfo{*current, 0, VK_WHOLE_SIZE},
+            VkDescriptorBufferInfo{*previous, 0, VK_WHOLE_SIZE},
+            VkDescriptorBufferInfo{*uniform, 0, VK_WHOLE_SIZE},
         };
-        device.GetLogical().UpdateDescriptorSets(write, {});
+        const std::array writes{
+            VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1,
+                                 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &buffers[0]},
+            VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1, 0, 1,
+                                 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &buffers[1]},
+            VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 2, 0, 1,
+                                 VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &buffers[2]},
+            VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 3, 0, 1,
+                                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &depth},
+        };
+        // The bones' sizes change every frame: their whole-size bindings are written each time
+        device.GetLogical().UpdateDescriptorSets(writes, {});
+        static_cast<void>(rebound);
         return true;
     }
 
@@ -215,46 +279,99 @@ public:
             .framebuffer = *framebuffer,
             .renderArea = {{0, 0}, extent},
         }, VK_SUBPASS_CONTENTS_INLINE);
-        cmd.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, *pipeline);
         cmd.BindDescriptorSets(VK_PIPELINE_BIND_POINT_GRAPHICS, *layout, 0, sets[0], {});
         // Offset like the game's jittered draws, so the replay rasterizes the same samples and its
         // depth matches the scene depth (unjittered, the depth test below dropped most of Link).
         const VkViewport viewport{jitter[0], static_cast<f32>(extent.height) + jitter[1],
                                   static_cast<f32>(extent.width), -static_cast<f32>(extent.height),
                                   0, 1};
-        cmd.SetViewport(0, viewport);
-        // Depth matches in the captured replay leveled off at this tolerance.
-        constexpr u32 depth_tolerance = 16;
-        cmd.PushConstants(*layout, VK_SHADER_STAGE_FRAGMENT_BIT, depth_tolerance);
-        cmd.BindVertexBuffer(0, *vertices, 0);
-        cmd.BindIndexBuffer(*indices, 0, VK_INDEX_TYPE_UINT16);
-        cmd.DrawIndexed(index_count, 1, 0, 0, 0);
+        VkPipeline bound = VK_NULL_HANDLE;
+        for (const auto& draw : draws) {
+            if (draw.pipeline != bound) {
+                cmd.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, draw.pipeline);
+                cmd.SetViewport(0, viewport);
+                bound = draw.pipeline;
+            }
+            cmd.PushConstants(*layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                              draw.constants);
+            cmd.BindVertexBuffer(0, draw.vertices, 0);
+            cmd.BindIndexBuffer(draw.indices, 0, VK_INDEX_TYPE_UINT32);
+            cmd.DrawIndexed(draw.index_count, 1, 0, 0, 0);
+        }
         cmd.EndRenderPass();
     }
 
 private:
-    vk::Pipeline MakePipeline(const vk::Device& logical) const {
-        const auto vertex = logical.CreateShaderModule({
-            .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-            .codeSize = sizeof(OCARINA_ACTOR_MOTION_VERT_SPV), .pCode = std::data(OCARINA_ACTOR_MOTION_VERT_SPV),
-        });
-        const auto fragment = logical.CreateShaderModule({
-            .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-            .codeSize = sizeof(OCARINA_ACTOR_MOTION_FRAG_SPV), .pCode = std::data(OCARINA_ACTOR_MOTION_FRAG_SPV),
-        });
+    struct DrawCall {
+        VkPipeline pipeline;
+        VkBuffer vertices;
+        VkBuffer indices;
+        u32 index_count;
+        ActorDrawConstants constants;
+    };
+
+    /// A mesh's vertices and indices on the GPU, made once and kept while frames draw it
+    struct GpuMesh {
+        std::shared_ptr<const OcarinaActorMeshData> data;
+        vk::Buffer vertices;
+        vk::Buffer indices;
+        u64 used{};
+    };
+
+    const GpuMesh& MeshFor(MemoryAllocator& allocator,
+                           const std::shared_ptr<const OcarinaActorMeshData>& data) {
+        auto [it, added] = meshes.try_emplace(data.get());
+        GpuMesh& mesh = it->second;
+        mesh.used = updates;
+        if (added) {
+            const auto make = [&](std::span<const std::byte> bytes, VkBufferUsageFlags usage) {
+                auto buffer = allocator.CreateBuffer(VkBufferCreateInfo{
+                    .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                    .size = bytes.size(),
+                    .usage = usage,
+                    .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                }, MemoryUsage::Upload);
+                std::memcpy(buffer.Mapped().data(), bytes.data(), bytes.size());
+                buffer.Flush();
+                return buffer;
+            };
+            mesh.data = data;
+            mesh.vertices = make(std::as_bytes(std::span{data->vertices}),
+                                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+            mesh.indices = make(std::as_bytes(std::span{data->indices}),
+                                VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+        }
+        return mesh;
+    }
+
+    const vk::Pipeline* PipelineFor(const Device& device, const OcarinaActorLayout& actor_layout) {
+        for (const auto& [known, pipeline] : pipelines) {
+            if (known == actor_layout) {
+                return &pipeline;
+            }
+        }
+        constexpr size_t MaxLayouts = 64;
+        if (pipelines.size() >= MaxLayouts) {
+            return nullptr;
+        }
+        pipelines.emplace_back(actor_layout, MakePipeline(device.GetLogical(), actor_layout));
+        return &pipelines.back().second;
+    }
+
+    vk::Pipeline MakePipeline(const vk::Device& logical, const OcarinaActorLayout& actor) const {
         const std::array stages{
             VkPipelineShaderStageCreateInfo{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-                                            nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, *vertex, "main"},
+                                            nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, *vertex_module, "main"},
             VkPipelineShaderStageCreateInfo{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-                                            nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, *fragment, "main"},
+                                            nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, *fragment_module, "main"},
         };
-        const VkVertexInputBindingDescription binding{0, 48, VK_VERTEX_INPUT_RATE_VERTEX};
+        const VkVertexInputBindingDescription binding{0, actor.stride, VK_VERTEX_INPUT_RATE_VERTEX};
         const std::array attributes{
-            VkVertexInputAttributeDescription{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
-            VkVertexInputAttributeDescription{4, 0, VK_FORMAT_R8G8B8A8_UNORM, 40},
-            VkVertexInputAttributeDescription{5, 0, VK_FORMAT_R8G8B8A8_UNORM, 44},
-            VkVertexInputAttributeDescription{6, 0, VK_FORMAT_R16G16B16A16_UINT, 12},
-            VkVertexInputAttributeDescription{7, 0, VK_FORMAT_R16G16B16A16_UINT, 20},
+            VkVertexInputAttributeDescription{0, 0, VK_FORMAT_R32G32B32_SFLOAT, actor.position_offset},
+            VkVertexInputAttributeDescription{4, 0, actor.weights_format, actor.weights_offset},
+            VkVertexInputAttributeDescription{5, 0, actor.extra_weights_format, actor.extra_weights_offset},
+            VkVertexInputAttributeDescription{6, 0, actor.joints_format, actor.joints_offset},
+            VkVertexInputAttributeDescription{7, 0, actor.extra_joints_format, actor.extra_joints_offset},
         };
         const VkPipelineVertexInputStateCreateInfo vertex_input{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
@@ -303,17 +420,21 @@ private:
     }
 
     VkExtent2D extent;
-    std::array<f32, 2> jitter; ///< ActorTransforms::jitter of the last upload
-    u32 index_count;
-    size_t vertex_bytes;
-    vk::Buffer vertices, indices, current, previous, uniform;
+    std::array<f32, 2> jitter{}; ///< ActorTransforms::jitter of the last upload
+    vk::Buffer current, previous, uniform;
+    size_t current_capacity{}, previous_capacity{}, uniform_capacity{};
+    std::unordered_map<const OcarinaActorMeshData*, GpuMesh> meshes;
+    u64 updates{};
     vk::DescriptorSetLayout set_layout;
     vk::DescriptorPool descriptor_pool;
     vk::DescriptorSets sets;
     vk::PipelineLayout layout;
     vk::RenderPass render_pass;
     vk::Framebuffer framebuffer;
-    vk::Pipeline pipeline;
+    vk::ShaderModule vertex_module;
+    vk::ShaderModule fragment_module;
+    std::vector<std::pair<OcarinaActorLayout, vk::Pipeline>> pipelines;
+    std::vector<DrawCall> draws;
 };
 
 class CameraMotionPass final : public ComputePass {
@@ -888,7 +1009,7 @@ VkImageView OcarinaUpscaler::CompositedView() const {
 bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView target, VkExtent2D extent,
                             VkExtent2D output_extent, VkExtent2D target_extent,
                             const Matrix& current, const Matrix& previous,
-                            const OcarinaActorMesh& mesh, VkImage depth_image, u64 frame,
+                            std::span<const OcarinaActorMesh> actors, VkImage depth_image, u64 frame,
                             std::array<f32, 2> jitter, [[maybe_unused]] VkExtent2D depth_extent) {
     auto& state = *impl;
     if (state.last_frame == frame || state.Failed()) {
@@ -921,17 +1042,18 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
     auto& resources = **slot;
     const VkSampler sampler = state.PointSampler();
     const ActorTransforms actor_transforms{
-        current, history_camera, mesh.current_origin, mesh.previous_origin,
+        current, history_camera, {}, {},
         {static_cast<f32>(extent.width), static_cast<f32>(extent.height)}, jitter,
     };
-    // Without Link's pose (dialogue, cutscenes, first person) the motion comes from the camera alone.
-    if (mesh.indices.empty()) {
-        resources.overlay.reset();
-    } else if (!resources.overlay ||
-               !resources.overlay->Update(state.device, mesh, actor_transforms, depth, sampler)) {
-        resources.overlay = std::make_unique<ActorOverlay>(state.device, state.allocator, mesh,
-                                                            actor_transforms, depth, sampler,
-                                                            *resources.motion_view, extent);
+    // Without skinned poses (cutscenes, first person) the motion comes from the camera alone.
+    bool draw_actors = false;
+    if (!actors.empty()) {
+        if (!resources.overlay) {
+            resources.overlay =
+                std::make_unique<ActorOverlay>(state.device, *resources.motion_view, extent);
+        }
+        draw_actors = resources.overlay->Update(state.device, state.allocator, actors,
+                                                actor_transforms, depth, sampler);
     }
 
     state.scheduler.RequestOutsideRenderPassOperationContext();
@@ -940,7 +1062,8 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
     state.queue.AddImage(*resources.motion_view);
     resources.tick = state.scheduler.CurrentTick();
     state.motion_pass.Record(state.scheduler, state.queue.UpdateData(), {*transform, jitter},
-                             *resources.motion, extent, resources.overlay.get());
+                             *resources.motion, extent,
+                             draw_actors ? resources.overlay.get() : nullptr);
     state.queue.Acquire(state.scheduler, 2);
     state.queue.AddSampledImage(color, sampler);
     state.queue.AddImage(*resources.color_view);

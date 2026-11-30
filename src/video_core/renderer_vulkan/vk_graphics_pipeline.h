@@ -156,6 +156,17 @@ public:
     const std::array<u64, 6>& ShaderHashes() const noexcept {
         return key.unique_hashes;
     }
+    /// The vertex constant buffers (bit per index, 6 and 7) the vertex stage reads at a computed
+    /// offset: where Ocarina's skinned draws keep their bones
+    u32 DynamicVertexBoneSlots() const noexcept {
+        u32 slots{};
+        for (const u32 index : {6U, 7U}) {
+            if (stage_infos[0].constant_buffer_used_sizes[index] == 0x10'000) {
+                slots |= 1U << index;
+            }
+        }
+        return slots;
+    }
     const GraphicsPipelineCacheKey& Key() const noexcept {
         return key;
     }

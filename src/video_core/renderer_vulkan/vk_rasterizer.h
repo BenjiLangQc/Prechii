@@ -9,6 +9,7 @@
 #include <optional>
 #include <source_location>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -25,6 +26,7 @@
 #include "video_core/ocarina_upscale.h"
 #include "video_core/oot_network.h"
 #include "video_core/rasterizer_interface.h"
+#include "video_core/renderer_vulkan/vk_ocarina_camera_motion.h"
 #include "video_core/renderer_vulkan/blit_image.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_descriptor_buffer.h"
@@ -385,7 +387,8 @@ private:
     /// FSR with the frame.
     void UpdateOcarinaJitter();
     bool TryOcarinaUpscale(const ComputePipeline& pipeline, u64 native_key, bool replace);
-    void ReadOcarinaActor(struct OcarinaActorMesh& mesh);
+    /// This frame's skinned draws paired with their poses last frame, their meshes read
+    void ReadOcarinaActors(std::vector<OcarinaActorMesh>& actors);
     /// Records the uniform and storage buffers of the current draw or dispatch for the frame dump.
     bool FrameDumpBuffers(bool compute, std::span<const u64> shader_hashes);
 
@@ -472,15 +475,48 @@ private:
     VideoCommon::ImageViewId oot_effects_view{};
     u32 oot_effects_generation{};
     u32 oot_effects_stale_warnings{};
+    /// A skinned draw of the frame (Link's parts, NPCs, animals): its mesh, layout and bones
     struct OcarinaActorPose {
         u64 frame{};
         const Tegra::MemoryManager* channel{};
         GPUVAddr vertex{};
         GPUVAddr indices{};
+        u32 index_count{};
+        u32 index_size{};
         s32 base_vertex{};
+        u64 bones_address{}; ///< Device address of this draw's bones, to drop repeated passes
+        OcarinaActorLayout layout{};
         std::array<f32, 4> origin{};
-        std::array<f32, 280 * 12> bones{};
-    } oot_actor, oot_previous_actor;
+        std::shared_ptr<const std::vector<f32>> bones; ///< 3x4 row-major matrices
+    };
+    std::vector<OcarinaActorPose> oot_actors;          ///< This frame's, in draw order
+    std::vector<OcarinaActorPose> oot_previous_actors; ///< Last frame's
+    u64 oot_actors_frame{};
+    /// The bones captured this frame by device address: a character's parts share one set
+    std::unordered_map<u64, std::shared_ptr<const std::vector<f32>>> oot_frame_bones;
+    u64 oot_frame_bones_frame{};
+    /// Skinned meshes read from guest memory, kept across frames (checked again now and then)
+    struct OcarinaMeshKey {
+        const Tegra::MemoryManager* channel{};
+        GPUVAddr vertex{};
+        GPUVAddr indices{};
+        u32 index_count{};
+        u32 index_size{};
+        s32 base_vertex{};
+        u32 stride{};
+        bool operator==(const OcarinaMeshKey&) const = default;
+    };
+    struct OcarinaMeshKeyHash {
+        size_t operator()(const OcarinaMeshKey& key) const noexcept;
+    };
+    struct OcarinaCachedMesh {
+        std::shared_ptr<const OcarinaActorMeshData> data;
+        u64 read_frame{};
+        u64 used_frame{};
+    };
+    std::unordered_map<OcarinaMeshKey, OcarinaCachedMesh, OcarinaMeshKeyHash> oot_meshes;
+    [[nodiscard]] std::shared_ptr<const OcarinaActorMeshData> OcarinaMesh(
+        const OcarinaActorPose& pose, size_t& read_bytes);
     struct OcarinaCameraFacts {
         VideoCommon::OcarinaCameraBuffer values;
         bool gpu_written;
@@ -493,14 +529,19 @@ private:
         std::optional<OcarinaCameraFacts> camera;
         std::optional<OcarinaActorPose> actor;
     };
-    void TrackOcarinaDraw(u64 shader_hash, bool is_indexed, bool is_indirect);
+    void TrackOcarinaDraw(u64 shader_hash, bool is_indexed, bool is_indirect, u32 bone_slots);
     [[nodiscard]] const ImageView* OcarinaCameraTarget() const;
     [[nodiscard]] std::optional<OcarinaCameraFacts> CaptureOcarinaCamera();
     void ApplyOcarinaCamera(const ImageView& color, const OcarinaCameraFacts& camera,
                             const Tegra::MemoryManager* channel);
-    [[nodiscard]] std::optional<OcarinaActorPose> CaptureOcarinaActor();
+    /// `bone_slots`: the vertex constant buffers (bit per index) the vertex shader indexes with
+    /// a computed offset, where a skinned draw's bones are
+    [[nodiscard]] std::optional<OcarinaActorPose> CaptureOcarinaActor(u32 bone_slots);
+    /// PRECHII_ACTOR_TRACE=1: logs the skinned-looking draws of two consecutive frames every
+    /// 600 frames (vertex layout, mesh and bone buffer bindings), to extend actor motion past Link
+    void TraceOcarinaSkinnedDraw(u64 shader_hash, bool is_indexed, bool is_indirect);
     void ApplyOcarinaActor(const OcarinaActorPose& pose);
-    [[nodiscard]] std::unique_ptr<OcarinaDrawFacts> CaptureOcarinaFacts(u64 shader_hash,
+    [[nodiscard]] std::unique_ptr<OcarinaDrawFacts> CaptureOcarinaFacts(u32 bone_slots, u64 shader_hash,
                                                                         bool is_indexed,
                                                                         bool is_indirect);
     void ApplyOcarinaFacts(const OcarinaDrawFacts& facts);

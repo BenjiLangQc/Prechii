@@ -6,7 +6,15 @@ layout(location = 0) out vec2 motion;
 
 #ifdef OCARINA_COMPARE_SCENE_DEPTH
 layout(binding = 3) uniform sampler2D scene_depth;
-layout(push_constant) uniform DepthComparison {
+layout(push_constant) uniform Draw {
+    vec4 current_origin;
+    vec4 previous_origin;
+    uint current_base;
+    uint previous_base;
+    uint current_count;
+    uint previous_count;
+    uint joint_count;
+    uint extra_count;
     uint depth_tolerance;
 } comparison;
 #endif

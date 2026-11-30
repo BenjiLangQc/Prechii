@@ -5,6 +5,7 @@
 
 #include <array>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "common/common_types.h"
@@ -24,13 +25,41 @@ class StagingBufferPool;
 /// DLSS availability, and native when FSR 3.1 is unsupported on the device.
 [[nodiscard]] VideoCommon::OcarinaUpscaleBackend ResolveOcarinaUpscaler(const Device& device);
 
-struct OcarinaActorMesh {
+/// Where a skinned mesh keeps the inputs the replay reads, in vertex buffer 0. The extra joints
+/// and weights are the 5th to 8th influences; without them they point at the first ones and
+/// `extra_count` is 0.
+struct OcarinaActorLayout {
+    u32 stride{};
+    u32 position_offset{};
+    VkFormat joints_format{};
+    u32 joints_offset{};
+    VkFormat weights_format{};
+    u32 weights_offset{};
+    VkFormat extra_joints_format{};
+    u32 extra_joints_offset{};
+    VkFormat extra_weights_format{};
+    u32 extra_weights_offset{};
+    u32 joint_count{}; ///< 1 to 4
+    u32 extra_count{}; ///< 0 to 4
+    bool operator==(const OcarinaActorLayout&) const = default;
+};
+
+/// A skinned mesh as read from guest memory, the indices rebased to the vertices read. Immutable
+/// once made: the rasterizer keeps it across frames and the replay uploads it to the GPU once.
+struct OcarinaActorMeshData {
+    OcarinaActorLayout layout;
     std::vector<u8> vertices;
-    std::vector<u16> indices;
+    std::vector<u32> indices;
+};
+
+/// One skinned draw of this frame with its pose last frame: bones are 3x4 row-major matrices
+/// (12 floats each), shared by the draws of one character.
+struct OcarinaActorMesh {
+    std::shared_ptr<const OcarinaActorMeshData> mesh;
     std::array<f32, 4> current_origin;
     std::array<f32, 4> previous_origin;
-    std::array<f32, 280 * 12> current_bones;
-    std::array<f32, 280 * 12> previous_bones;
+    std::shared_ptr<const std::vector<f32>> current_bones;
+    std::shared_ptr<const std::vector<f32>> previous_bones;
 };
 
 class OcarinaUpscaler {
@@ -58,7 +87,7 @@ public:
     /// the guest dispatch in charge. The scheduler checks EvaluationFailed before skipping it.
     bool Record(VkImageView color, VkImageView depth, VkImageView target, VkExtent2D extent,
                 VkExtent2D output_extent, VkExtent2D target_extent, const std::array<f32, 16>& current,
-                const std::array<f32, 16>& previous, const OcarinaActorMesh& mesh,
+                const std::array<f32, 16>& previous, std::span<const OcarinaActorMesh> actors,
                 VkImage depth_image, u64 frame, std::array<f32, 2> jitter = {},
                 VkExtent2D depth_extent = {});
 
