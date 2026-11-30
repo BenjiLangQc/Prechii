@@ -426,8 +426,9 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
               "work waits unless the separate mesh skip option applies.\n"
               "Wait stalls the GPU until the pipeline is ready (no missing effects, but long "
               "stalls on new content). Skip drops that work, which can leave an effect missing "
-              "for a few frames. Bounded (default) waits up to the time below per frame, then "
-              "skips. The EDEN_NX2_ASYNC_DISCARD=1 environment variable still forces Skip."));
+              "for a few frames; it is the default, since it removed nearly all shader stutter on new "
+              "areas in Ocarina of Time with no visible pop-in. Bounded waits up to the time below "
+              "per frame, then skips. The EDEN_NX2_ASYNC_DISCARD=1 environment variable still forces Skip."));
     INSERT(Settings, native_pipeline_wait_ms, tr("Pipeline wait per frame (ms):"),
            tr("Used by the Bounded mode: the most time per frame that Switch 2 draws and compute "
               "passes may wait in total for pipelines that are still building. Once spent, the "
