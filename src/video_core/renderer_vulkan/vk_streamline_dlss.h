@@ -38,6 +38,9 @@ public:
         Image color;          ///< Jittered colour at the render size.
         Image depth;          ///< Device depth (reversed) at the render size.
         Image motion_vectors; ///< Motion to the previous frame at the render size.
+        /// Where DLSS takes this frame's colour over its history (0 to 1) at the render size, in
+        /// GENERAL layout: Streamline's bias current color hint. Optional.
+        std::optional<Image> bias;
         VkExtent2D render_size;
         VkExtent2D upscale_size;
         /// This frame's sample offset in render pixels, as the game hands its own DLSS.

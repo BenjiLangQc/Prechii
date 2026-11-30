@@ -1442,6 +1442,7 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func, bool is_in
     if (OcarinaTemporalEnabled()) {
         TrackOcarinaDraw(pipeline->ShaderHashes()[1], is_indexed, is_indirect,
                          pipeline->DynamicVertexBoneSlots());
+        TraceOcarinaSwayDraw(*pipeline, is_indexed);
     }
     TracePendingCpuWrites(false, pipeline->ShaderHashes());
     TraceRenderState(is_indexed, "configured", texture_cache.GetFramebuffer());
@@ -2112,6 +2113,9 @@ bool RasterizerVulkan::TryUnlendDraw(bool is_indexed, u32 instance_count) {
         Profile::Scope scope{Profile::Zone::Configure};
         const BufferArena::Collect collect{draw.half.commands};
         pipeline->ConfigureBack(is_indexed, draw.half, UnlendCapture());
+    }
+    if (OcarinaTemporalEnabled()) {
+        TraceOcarinaSwayDraw(*pipeline, is_indexed);
     }
     draw.ocarina = CaptureOcarinaFacts(pipeline->DynamicVertexBoneSlots(),
                                        pipeline->ShaderHashes()[1], is_indexed, false);
@@ -5243,13 +5247,17 @@ void RasterizerVulkan::ApplyOcarinaFacts(const OcarinaDrawFacts& facts) {
 
 void RasterizerVulkan::UpdateOcarinaJitter() {
     std::array<f32, 2> want{};
-    // Only while FSR replaced the previous frame's upscale: a frame the game upscales itself
+    // Only while FSR or DLSS replaced the previous frame's upscale: a frame the game upscales itself
     // would show the offset as a shake. Only draws that depth-test against the scene depth at
     // the scene size, so a depth pre-pass and the colour passes move together; shadow maps,
     // half-size passes and full-screen passes (which keep the depth bound without using it, as
     // #678 found, some with depth writes on: with the test off nothing writes depth) stay put.
     const auto& regs = DrawEngine().regs;
-    if (oot_backend == VideoCommon::OcarinaUpscaleBackend::Fsr && oot_motion.extent.width != 0 &&
+    // DLSS takes the same offsets as FSR: unjittered, it saw the same samples every frame and
+    // built horizontal stripes in its history over smooth skies and haze.
+    const bool jittered = oot_backend == VideoCommon::OcarinaUpscaleBackend::Fsr ||
+                          oot_backend == VideoCommon::OcarinaUpscaleBackend::Dlss;
+    if (jittered && oot_motion.extent.width != 0 &&
         oot_dlss_frame && *oot_dlss_frame + 1 >= render_trace_frame && regs.depth_test_enable) {
         const auto& targets = texture_cache.GetRenderTargets();
         if (targets.depth_buffer_id) {
@@ -5320,6 +5328,124 @@ std::optional<RasterizerVulkan::OcarinaCameraFacts> RasterizerVulkan::CaptureOca
     camera.gpu_written = false;
     device_memory.ReadBlockUnsafe(*device_address, camera.values.data(), bytes);
     return camera;
+}
+
+void RasterizerVulkan::TraceOcarinaSwayDraw(const GraphicsPipeline& pipeline, bool is_indexed) {
+    static const bool enabled = [] {
+        const char* value = std::getenv("PRECHII_SWAY_TRACE");
+        return value != nullptr && value[0] == '1';
+    }();
+    const u64 phase = render_trace_frame % 600;
+    if (!enabled || phase > 1) {
+        return;
+    }
+    const auto& regs = maxwell3d->regs;
+    if (regs.rt[0].format != Tegra::RenderTargetFormat::B10G11R11_FLOAT || regs.zeta_enable == 0) {
+        return;
+    }
+    // A draw is the same one next frame when its programs, mesh and count match, and it comes
+    // as often before it in the frame
+    struct Snapshot {
+        std::vector<std::pair<u32, std::vector<u32>>> cbufs; ///< (stage << 8 | slot, words)
+    };
+    static std::unordered_map<u64, std::vector<Snapshot>> previous;
+    static std::unordered_map<u64, u32> seen_this_frame;
+    static u64 seen_frame{};
+    static u32 lines{};
+    static u32 draws_compared{};
+    static u32 draws_changed{};
+    if (seen_frame != render_trace_frame) {
+        if (phase == 1 && seen_frame + 1 == render_trace_frame) {
+            draws_compared = draws_changed = 0;
+        }
+        if (phase == 0) {
+            previous.clear();
+        }
+        seen_this_frame.clear();
+        seen_frame = render_trace_frame;
+        lines = 0;
+    }
+    const auto& draw = maxwell3d->draw_manager.draw_state;
+    const auto& hashes = pipeline.ShaderHashes();
+    const u64 count = is_indexed ? draw.index_buffer.count : draw.vertex_buffer.count;
+    u64 key = Common::Hash128to64({hashes[1] ^ (hashes[2] << 1) ^ (hashes[3] << 2) ^ hashes[0],
+                                   regs.vertex_streams[0].Address() ^ (count << 40) ^
+                                       (is_indexed ? draw.index_buffer.IndexStart() : 0)});
+    const u32 occurrence = seen_this_frame[key]++;
+
+    Snapshot snapshot;
+    for (u32 stage = 0; stage < 4; ++stage) {
+        const auto& cbufs = maxwell3d->state.shader_stages[stage].const_buffers;
+        for (u32 slot = 0; slot < cbufs.size(); ++slot) {
+            const auto& cbuf = cbufs[slot];
+            if (!cbuf.enabled || cbuf.size == 0 || slot == 3) {
+                continue; // slot 3 is the camera
+            }
+            const u32 bytes = std::min<u32>(cbuf.size, 1024) & ~3U;
+            if (bytes == 0 || !gpu_memory->IsFullyMappedRange(cbuf.address, bytes)) {
+                continue;
+            }
+            std::vector<u32> words(bytes / 4);
+            gpu_memory->ReadBlockUnsafe(cbuf.address, words.data(), bytes);
+            snapshot.cbufs.emplace_back(stage << 8 | slot, std::move(words));
+        }
+    }
+    if (phase == 0) {
+        auto& list = previous[key];
+        if (list.size() == occurrence) {
+            list.push_back(std::move(snapshot));
+        }
+        return;
+    }
+    const auto it = previous.find(key);
+    if (it == previous.end() || occurrence >= it->second.size()) {
+        return;
+    }
+    ++draws_compared;
+    const Snapshot& before = it->second[occurrence];
+    std::string changes;
+    u32 changed_words{};
+    for (const auto& [where, words] : snapshot.cbufs) {
+        const auto old = std::ranges::find_if(before.cbufs,
+                                              [&](const auto& entry) { return entry.first == where; });
+        if (old == before.cbufs.end() || old->second.size() != words.size()) {
+            continue;
+        }
+        u32 slot_changes{};
+        std::string examples;
+        for (size_t i = 0; i < words.size(); ++i) {
+            if (words[i] == old->second[i]) {
+                continue;
+            }
+            ++slot_changes;
+            if (slot_changes <= 4) {
+                examples += fmt::format(" +{:#x}:{:g}->{:g}", i * 4,
+                                        std::bit_cast<f32>(old->second[i]),
+                                        std::bit_cast<f32>(words[i]));
+            }
+        }
+        if (slot_changes != 0) {
+            changed_words += slot_changes;
+            changes += fmt::format(" [s{}c{} {}/{}w{}]", where >> 8, where & 0xff, slot_changes,
+                                   words.size(), examples);
+        }
+    }
+    if (changed_words == 0) {
+        return;
+    }
+    ++draws_changed;
+    if (++lines > 300) {
+        return;
+    }
+    LOG_INFO(Render_Vulkan,
+             "Sway trace frame {}: vs={:016x} task={:016x} mesh={:016x} hashes0={:016x} "
+             "mesh_draw={} indexed={} count={} inst={} bones={:#x} changed {} words (draw {} of "
+             "{} compared, {} changed){}",
+             render_trace_frame, hashes[1], hashes[2], hashes[3], hashes[0],
+             regs.IsMeshEnabled(), is_indexed, count,
+             regs.vertex_stream_instances.IsInstancingEnabled(0),
+             pipeline.DynamicVertexBoneSlots(), changed_words, draws_compared, draws_compared,
+             draws_changed, changes);
 }
 
 void RasterizerVulkan::TraceOcarinaSkinnedDraw(u64 shader_hash, bool is_indexed, bool is_indirect) {

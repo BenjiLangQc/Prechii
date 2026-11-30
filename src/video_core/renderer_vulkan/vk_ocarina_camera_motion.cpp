@@ -25,6 +25,8 @@
 #include "video_core/host_shaders/ocarina_dlss_4k_composite_comp_spv.h"
 #include "video_core/host_shaders/ocarina_dlss_4k_reference_comp_spv.h"
 #include "video_core/host_shaders/ocarina_dlss_bias_comp_spv.h"
+#include "video_core/host_shaders/ocarina_dlss_sky_bias_comp_spv.h"
+#include "video_core/host_shaders/ocarina_motion_view_comp_spv.h"
 #include "video_core/host_shaders/ocarina_dlss_effects_base_comp_spv.h"
 #include "video_core/host_shaders/ocarina_dlss_effects_comp_spv.h"
 #include "video_core/renderer_vulkan/vk_master_semaphore.h"
@@ -746,7 +748,10 @@ struct OcarinaFrameSlot {
           motion_view{CreateOcarinaView(device, *motion, MOTION_FORMAT)},
           color{CreateOcarinaImage(allocator, extent, LIVE_COLOR_FORMAT,
                                    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)},
-          color_view{CreateOcarinaView(device, *color, LIVE_COLOR_FORMAT)} {}
+          color_view{CreateOcarinaView(device, *color, LIVE_COLOR_FORMAT)},
+          dlss_bias{CreateOcarinaImage(allocator, extent, BIAS_FORMAT,
+                                       VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)},
+          dlss_bias_view{CreateOcarinaView(device, *dlss_bias, BIAS_FORMAT)} {}
 
     VkExtent2D extent;
     u64 tick{};
@@ -754,6 +759,9 @@ struct OcarinaFrameSlot {
     vk::ImageView motion_view;
     vk::Image color;
     vk::ImageView color_view;
+    /// DLSS's bias current color hint: the sky, and the glows and particles when marked
+    vk::Image dlss_bias;
+    vk::ImageView dlss_bias_view;
     std::unique_ptr<ActorOverlay> overlay;
 };
 
@@ -859,6 +867,13 @@ struct OcarinaUpscaler::Impl {
         if (output_fsr4) return fsr4->OutputView();
         return fsr->OutputView();
     }
+    VkImage OutputImage() const {
+#ifdef EGLANTINE_STREAMLINE
+        if (dlss) return dlss->OutputImage();
+#endif
+        if (output_fsr4) return fsr4->OutputImage();
+        return fsr->OutputImage();
+    }
     CameraMotionPass motion_pass;
     OcarinaColorPass color_pass;
     OcarinaColorPass output_pass;
@@ -877,6 +892,8 @@ struct OcarinaUpscaler::Impl {
     std::unique_ptr<OcarinaEffectsPass<1>> effects_base_pass;
     std::unique_ptr<OcarinaEffectsPass<2>> effects_mark_pass;
     std::unique_ptr<OcarinaEffectsPass<3>> effects_bias_pass;
+    std::unique_ptr<OcarinaEffectsPass<2>> sky_bias_pass;
+    std::unique_ptr<OcarinaEffectsPass<3>> motion_view_pass;
 
     VkSampler LinearSampler() {
         if (!linear_sampler) {
@@ -1089,15 +1106,30 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
     }
 
 #ifdef EGLANTINE_STREAMLINE
+    if (state.dlss) {
+        if (!state.sky_bias_pass) {
+            state.sky_bias_pass = std::make_unique<OcarinaEffectsPass<2>>(
+                state.device, state.scheduler, state.pool, OCARINA_DLSS_SKY_BIAS_COMP_SPV);
+        }
+        state.queue.Acquire(state.scheduler, 3);
+        state.queue.AddSampledImage(depth, sampler);
+        state.queue.AddSampledImage(bias_view ? bias_view : depth, sampler);
+        state.queue.AddImage(*resources.dlss_bias_view);
+        state.sky_bias_pass->Record(state.scheduler, state.queue.UpdateData(),
+                                    *resources.dlss_bias, extent, bias_view ? 1 : 0);
+    }
     if (state.dlss && !state.dlss->Upscale({
             .color = {*resources.color_view, *resources.color, LIVE_COLOR_FORMAT, COLOR_RANGE,
                       VK_IMAGE_ASPECT_COLOR_BIT},
             .depth = {depth, depth_image, VK_FORMAT_D32_SFLOAT, DEPTH_RANGE, VK_IMAGE_ASPECT_DEPTH_BIT},
             .motion_vectors = {*resources.motion_view, *resources.motion, MOTION_FORMAT,
                                COLOR_RANGE, VK_IMAGE_ASPECT_COLOR_BIT},
+            .bias = StreamlineDlssUpscaler::Image{*resources.dlss_bias_view, *resources.dlss_bias,
+                                                  BIAS_FORMAT, COLOR_RANGE,
+                                                  VK_IMAGE_ASPECT_COLOR_BIT},
             .render_size = extent,
             .upscale_size = output_extent,
-            .jitter = {0.0f, 0.0f},
+            .jitter = jitter,
             .motion_vector_scale = {1.0f, 1.0f},
             .reset = reset,
             .depth_inverted = false,
@@ -1183,6 +1215,30 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
     state.output_fsr4 = used_fsr4;
     // A resize can submit the inputs before recording evaluation, so keep the later tick.
     resources.tick = state.scheduler.CurrentTick();
+    // 1 motion, 2 DLSS bias, 3 depth near the far plane
+    static const u32 debug_view = [] {
+        const char* value = std::getenv("PRECHII_MOTION_VIEW");
+        return value != nullptr && value[0] >= '1' && value[0] <= '3' ? u32(value[0] - '0') : 0U;
+    }();
+    if (debug_view != 0) {
+        if (!state.motion_view_pass) {
+            state.motion_view_pass = std::make_unique<OcarinaEffectsPass<3>>(
+                state.device, state.scheduler, state.pool, OCARINA_MOTION_VIEW_COMP_SPV);
+        }
+        VkImageView bias_debug = *resources.motion_view;
+#ifdef EGLANTINE_STREAMLINE
+        if (state.dlss) {
+            bias_debug = *resources.dlss_bias_view;
+        }
+#endif
+        state.queue.Acquire(state.scheduler, 4);
+        state.queue.AddSampledImage(*resources.motion_view, sampler);
+        state.queue.AddSampledImage(bias_debug, sampler);
+        state.queue.AddSampledImage(depth, sampler);
+        state.queue.AddImage(state.OutputView());
+        state.motion_view_pass->Record(state.scheduler, state.queue.UpdateData(),
+                                       state.OutputImage(), output_extent, debug_view);
+    }
     if (target) {
         state.queue.Acquire(state.scheduler, 2);
         const bool same_size = output_extent.width == target_extent.width &&

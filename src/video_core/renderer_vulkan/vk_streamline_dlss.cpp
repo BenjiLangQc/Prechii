@@ -615,6 +615,10 @@ bool StreamlineDlssUpscaler::Upscale(const Inputs& in) {
             Barrier(in.motion_vectors, WRITES, VK_ACCESS_SHADER_READ_BIT,
                     VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
         };
+        const auto bias_barrier = [&](VkAccessFlags src, VkAccessFlags dst, VkImageLayout from,
+                                      VkImageLayout to) {
+            return Barrier(*in.bias, src, dst, from, to);
+        };
 
         sl::Resource color = Resource(in.color.image, in.color.view, in.color.format,
                                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, in.render_size,
@@ -640,8 +644,20 @@ bool StreamlineDlssUpscaler::Upscale(const Inputs& in) {
                                    sl::ResourceLifecycle::eValidUntilEvaluate, &render_area};
         sl::ResourceTag output_tag{&output, sl::kBufferTypeScalingOutputColor,
                                    sl::ResourceLifecycle::eValidUntilEvaluate, &output_area};
-        const sl::BaseStructure* inputs[] = {&viewport, &color_tag, &depth_tag, &motion_tag,
-                                             &output_tag};
+        // The bias hint, when given: read like the other inputs
+        sl::Resource bias_resource{};
+        sl::ResourceTag bias_tag{};
+        std::vector<const sl::BaseStructure*> input_list{&viewport, &color_tag, &depth_tag,
+                                                         &motion_tag, &output_tag};
+        if (in.bias) {
+            bias_resource = Resource(in.bias->image, in.bias->view, in.bias->format,
+                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, in.render_size,
+                                     VK_IMAGE_USAGE_SAMPLED_BIT);
+            bias_tag = sl::ResourceTag{&bias_resource, sl::kBufferTypeBiasCurrentColorHint,
+                                       sl::ResourceLifecycle::eValidUntilEvaluate, &render_area};
+            input_list.push_back(&bias_tag);
+        }
+        const sl::BaseStructure** inputs = input_list.data();
         const std::array to_general{
             Barrier(in.color, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_READ_BIT | WRITES,
                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL),
@@ -718,6 +734,13 @@ bool StreamlineDlssUpscaler::Upscale(const Inputs& in) {
             [&] {
                 cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, {}, {}, to_read);
+                if (in.bias) {
+                    cmdbuf.PipelineBarrier(
+                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                        {}, {},
+                        bias_barrier(WRITES, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL,
+                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL));
+                }
             },
             [&] {
                 if (!set_constants) {
@@ -728,7 +751,7 @@ bool StreamlineDlssUpscaler::Upscale(const Inputs& in) {
                 return api_result == sl::Result::eOk;
             },
             [&] {
-                api_result = api.evaluate_feature(sl::kFeatureDLSS, *frame, inputs, std::size(inputs),
+                api_result = api.evaluate_feature(sl::kFeatureDLSS, *frame, inputs, input_list.size(),
                                                   reinterpret_cast<sl::CommandBuffer*>(*cmdbuf));
                 if (api_result == sl::Result::eWarnOutOfVRAM && !vram_warned.exchange(true)) {
                     LOG_WARNING(Render_Vulkan, "NVIDIA DLSS: Streamline reports the VRAM budget is "
@@ -746,6 +769,14 @@ bool StreamlineDlssUpscaler::Upscale(const Inputs& in) {
                 cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, output_written, {},
                                        to_general);
+                if (in.bias) {
+                    cmdbuf.PipelineBarrier(
+                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
+                        {}, {},
+                        bias_barrier(VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                     VK_IMAGE_LAYOUT_GENERAL));
+                }
             });
         if (result != VideoCommon::DlssEvaluationResult::Succeeded && !failed.exchange(true)) {
             LOG_ERROR(Render_Vulkan,
