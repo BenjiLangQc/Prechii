@@ -325,6 +325,42 @@ private:
     /// IR of the pipelines whose job emits their SPIR-V
     QueuedIrBudget queued_ir{VideoCommon::DefaultShaderJobBudget()};
     std::optional<ScheduledPrebuild<GraphicsPipelineCacheKey, GraphicsPipeline>> scheduled_prebuild;
+
+    /// Prechii background translation (BackgroundGraphicsLookup): a live miss whose draw may be
+    /// skipped copies what its translation reads and translates on a worker while the game goes
+    /// on; later lookups of the key take the pipeline once it is built.
+    struct BackgroundGraphics {
+        std::unique_ptr<GraphicsEnvironments> environments;
+    };
+    enum class BackgroundResult {
+        Synchronous, ///< Translate here, as before
+        Taken,       ///< The background build is the pipeline
+        Skip,        ///< Building in the background: skip the draw
+    };
+    BackgroundResult BackgroundGraphicsLookup(std::unique_ptr<GraphicsPipeline>& pipeline);
+    /// Whether the current draw may be skipped while its pipeline builds (Skip mode's rule)
+    [[nodiscard]] bool PendingDrawCanBeSkipped();
+    /// Native draws: depth-tested into color targets the title redraws every frame
+    [[nodiscard]] bool NativeDrawDepthTested();
+    /// The disk record and driver cache flush of a pipeline translated from live state
+    void RecordLiveGraphicsPipeline(const GraphicsPipelineCacheKey& key,
+                                    GraphicsEnvironments& environments);
+    void LogBackgroundGraphics();
+    std::optional<ScheduledPrebuild<GraphicsPipelineCacheKey, GraphicsPipeline>> background_builds;
+    std::unordered_map<GraphicsPipelineCacheKey, std::shared_ptr<BackgroundGraphics>>
+        background_jobs;
+    std::unordered_set<u64> background_failed; ///< Key hashes that translate here from now on
+    struct {
+        u64 submitted{};
+        u64 taken{};
+        u64 skipped_draws{};
+        u64 waited{};
+        u64 failed{};
+        std::chrono::nanoseconds copy_time{};
+        std::chrono::nanoseconds wait_time{};
+        std::chrono::steady_clock::time_point last_log{};
+    } background_stats;
+
     /// When the boot load that started the background prebuild began, until the prebuild is done
     std::optional<std::chrono::steady_clock::time_point> prebuild_load_begin;
 

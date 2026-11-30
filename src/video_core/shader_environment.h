@@ -163,6 +163,9 @@ protected:
     bool has_unbound_instructions = false;
     bool has_hle_engine_state = false;
     bool texture_pool_flushed = false;
+    /// Prechii background translation: a copy of the texture descriptor pool, taken on the GPU
+    /// thread after a flush, that descriptor reads use instead of guest memory
+    std::shared_ptr<const std::vector<u8>> detached_tic_pool;
 };
 
 class GraphicsEnvironment final : public GenericEnvironment {
@@ -189,9 +192,37 @@ public:
 
     std::optional<Shader::ReplaceConstant> GetReplaceConstBuffer(u32 bank, u32 offset) override;
 
+    /// Prechii background translation, on the GPU thread at the miss: copies the state the lazy
+    /// reads would take from the engine (this stage's constant buffers, the descriptor pool
+    /// registers, the viewport transform flag, the HLE replace table), so the translation can run
+    /// on a worker while the game goes on. `tic_pool` is the pool at `tic_addr` with `tic_limit`,
+    /// flushed and copied once for the pipeline's stages. Code and page table checks are read as
+    /// the parallel translation already reads them on workers.
+    void Detach(std::shared_ptr<const std::vector<u8>> tic_pool);
+
+    [[nodiscard]] bool IsDetached() const noexcept {
+        return detached != nullptr;
+    }
+
 private:
+    struct DetachedState {
+        struct ConstBuffer {
+            bool enabled{};
+            u32 size{};
+            std::vector<u32> words; ///< The first min(size, 64 KiB) bytes
+        };
+        std::array<ConstBuffer, Tegra::Engines::Maxwell3D::Regs::MaxConstBuffers> cbufs{};
+        GPUVAddr tic_addr{};
+        u32 tic_limit{};
+        bool via_header_index{};
+        u32 viewport_transform_state{};
+        ::Common::unordered_map<u64, Tegra::Engines::Maxwell3D::HLEReplacementAttributeType>
+            replace_table;
+    };
+
     Tegra::Engines::Maxwell3D* maxwell3d{};
     size_t stage_index{};
+    std::shared_ptr<const DetachedState> detached;
 };
 
 class ComputeEnvironment final : public GenericEnvironment {

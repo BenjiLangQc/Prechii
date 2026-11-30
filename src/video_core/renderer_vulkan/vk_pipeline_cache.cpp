@@ -1458,6 +1458,8 @@ void PipelineCache::ReturnPools(std::shared_ptr<ShaderPools> pools) {
 
 void PipelineCache::StopBackgroundJobs() {
     scheduled_prebuild.reset();
+    background_builds.reset();
+    background_jobs.clear();
 }
 
 // Set while this thread translates a cached graphics record: CreateGraphicsPipeline drops one
@@ -2564,6 +2566,18 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
                                           ? StutterTrace::Lookup::GraphicsRecorded
                                           : StutterTrace::Lookup::GraphicsNew);
         }
+        if (!pipeline && !evicted_hashes.contains(graphics_key.Hash())) {
+            // Prechii: translate a skippable miss in the background, from a copy of what it
+            // reads, instead of making the GPU thread wait for its stages
+            switch (BackgroundGraphicsLookup(pipeline)) {
+            case BackgroundResult::Skip:
+                graphics_cache.erase(pair);
+                return nullptr;
+            case BackgroundResult::Taken:
+            case BackgroundResult::Synchronous:
+                break;
+            }
+        }
         if (!pipeline) {
             const auto keep = evicted_pointer_slots.Take(graphics_key.Hash());
             const bool evicted = evicted_hashes.erase(graphics_key.Hash()) != 0;
@@ -2598,6 +2612,7 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
 
 void PipelineCache::TickFrame() {
     ++frame_count;
+    LogBackgroundGraphics();
     native_wait_budget_us =
         static_cast<s64>(Settings::values.native_pipeline_wait_ms.GetValue()) * 1000;
     while (!evicted_pipelines.empty() && scheduler.IsFree(evicted_pipelines.front().first)) {
@@ -2751,6 +2766,161 @@ bool PipelineCache::SkipPendingMeshDraw() const {
            maxwell3d->GetNativeMacroEngine().native_turing && maxwell3d->regs.IsMeshEnabled();
 }
 
+bool PipelineCache::NativeDrawDepthTested() {
+    // A native draw counts as depth-tested only when every render target it writes color into
+    // was first written in an earlier frame, which the title redraws every frame: Mario Kart World
+    // bakes terrain once with depth-tested draws (b7980efd7), and a bound depth buffer alone
+    // doesn't test (Eglantine #874).
+    const auto& regs = maxwell3d->regs;
+    const auto writes_color = [&regs](u32 rt_index) {
+        return rt_index < Maxwell::NumRenderTargets &&
+               regs.rt[rt_index].format != Tegra::RenderTargetFormat::NONE &&
+               regs.color_mask[regs.color_mask_common ? 0 : rt_index].raw != 0;
+    };
+    return regs.zeta_enable != 0 && regs.depth_test_enable != 0 &&
+           ColorWritesHaveHistory(
+               std::min<u32>(regs.rt_control.count, static_cast<u32>(Maxwell::NumRenderTargets)),
+               [&regs](u32 i) { return regs.rt_control.Map(i); }, writes_color,
+               [this](u32 rt_index) {
+                   if (!VideoCommon::GpuSplit::LendsToRender()) {
+                       return texture_cache.ColorTargetWrittenBeforeThisFrame(rt_index);
+                   }
+                   // An unlent draw's lookup asks GPURender's texture cache.
+                   auto& split = VideoCommon::GpuSplit::Get();
+                   split.NoteLookupLend();
+                   bool written{};
+                   split.LendRender([&] {
+                       written = texture_cache.ColorTargetWrittenBeforeThisFrame(rt_index);
+                   });
+                   return written;
+               });
+}
+
+bool PipelineCache::PendingDrawCanBeSkipped() {
+    // The rule BuiltPipeline applies to a native, non-mesh draw in Skip mode
+    if (!use_asynchronous_shaders || !maxwell3d->GetNativeMacroEngine().native_turing ||
+        maxwell3d->regs.IsMeshEnabled() || NativeMode() != NativePendingMode::Skip) {
+        return false;
+    }
+    const auto& draw_state = maxwell3d->draw_manager.draw_state;
+    const bool can_discard =
+        CanDiscardPendingDraw(true, NativeDrawDepthTested(), draw_state.draw_element_count,
+                              draw_state.draw_element_count, true);
+    return DecideNativePending(NativePendingMode::Skip, can_discard, native_wait_budget_us) ==
+           NativeDrawAction::Skip;
+}
+
+PipelineCache::BackgroundResult PipelineCache::BackgroundGraphicsLookup(
+    std::unique_ptr<GraphicsPipeline>& pipeline) {
+    if (!shader_jobs) {
+        return BackgroundResult::Synchronous;
+    }
+    const u64 hash = graphics_key.Hash();
+    const bool can_skip = PendingDrawCanBeSkipped();
+    if (const auto job_it = background_jobs.find(graphics_key); job_it != background_jobs.end()) {
+        std::unique_ptr<GraphicsPipeline> built;
+        if (can_skip) {
+            auto ready = background_builds->TryTakeReady(graphics_key);
+            if (!ready) {
+                ++background_stats.skipped_draws;
+                LogSkippedPipelineLookup(false);
+                return BackgroundResult::Skip;
+            }
+            built = std::move(*ready);
+        } else {
+            // This draw can't be skipped: wait for the build, or translate here if still queued
+            const auto begin = std::chrono::steady_clock::now();
+            built = background_builds->Take(graphics_key);
+            background_stats.wait_time += std::chrono::steady_clock::now() - begin;
+            ++background_stats.waited;
+        }
+        const std::shared_ptr<BackgroundGraphics> job = std::move(job_it->second);
+        background_jobs.erase(job_it);
+        if (!built) {
+            // Failed, or dropped while still queued: translate here, now and for later misses
+            background_failed.insert(hash);
+            ++background_stats.failed;
+            return BackgroundResult::Synchronous;
+        }
+        pipeline = std::move(built);
+        RecordLiveGraphicsPipeline(graphics_key, *job->environments);
+        ++background_stats.taken;
+        return BackgroundResult::Taken;
+    }
+    if (!can_skip || background_failed.contains(hash)) {
+        return BackgroundResult::Synchronous;
+    }
+    const auto& tex_header = maxwell3d->regs.tex_header;
+    const u64 pool_bytes = VideoCommon::TexturePoolBytes(tex_header.limit);
+    const std::optional<u64> pool_last =
+        VideoCommon::TexturePoolLastAddress(tex_header.Address(), tex_header.limit);
+    if (!VideoCommon::CanFlushTexturePool(tex_header.limit) || !pool_last ||
+        !gpu_memory->IsWithinGPUAddressRange(*pool_last)) {
+        return BackgroundResult::Synchronous;
+    }
+
+    // Copy what the translation reads, here on the GPU thread, then let the game go on
+    const auto begin = std::chrono::steady_clock::now();
+    auto job = std::make_shared<BackgroundGraphics>();
+    job->environments = std::make_unique<GraphicsEnvironments>();
+    GetGraphicsEnvironments(*job->environments, graphics_key.unique_hashes);
+    gpu_memory->FlushRegion(tex_header.Address(), pool_bytes);
+    auto pool = std::make_shared<std::vector<u8>>(pool_bytes);
+    gpu_memory->ReadBlockUnsafe(tex_header.Address(), pool->data(), pool_bytes);
+    const std::shared_ptr<const std::vector<u8>> shared_pool = std::move(pool);
+    for (size_t index = 0; index < Maxwell::MaxShaderProgram; ++index) {
+        if (graphics_key.unique_hashes[index] != 0) {
+            job->environments->envs[index].Detach(shared_pool);
+        }
+    }
+    if (!background_builds) {
+        background_builds.emplace(*shader_jobs);
+    }
+    const GraphicsPipelineCacheKey key = graphics_key;
+    const bool added = background_builds->Add(
+        key, TranslationBytes(u64{64} << 10), DriverCompileBytes,
+        [this, job, key]() -> std::unique_ptr<GraphicsPipeline> {
+            ShaderPools pools;
+            return CreateGraphicsPipeline(pools, key, job->environments->Span(), nullptr, false);
+        });
+    const auto elapsed = std::chrono::steady_clock::now() - begin;
+    background_stats.copy_time += elapsed;
+    if (!added) {
+        return BackgroundResult::Synchronous;
+    }
+    background_jobs.emplace(key, job);
+    ++background_stats.submitted;
+    ReportRuntimePipeline(disk_pipelines.contains(hash) ? RuntimeBuild::Recorded
+                                                        : RuntimeBuild::New,
+                          elapsed, fmt::format("pipeline={:016x} background", hash));
+    LogSkippedPipelineLookup(false);
+    return BackgroundResult::Skip;
+}
+
+void PipelineCache::LogBackgroundGraphics() {
+    auto& stats = background_stats;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - stats.last_log < std::chrono::seconds{10}) {
+        return;
+    }
+    stats.last_log = now;
+    if (stats.submitted == 0 && stats.taken == 0 && stats.waited == 0 && stats.failed == 0) {
+        return;
+    }
+    const auto ms = [](std::chrono::nanoseconds d) {
+        return std::chrono::duration<double, std::milli>(d).count();
+    };
+    LOG_INFO(Render_Vulkan,
+             "Background translation in the last 10 s: {} misses copied ({:.1f} ms on the GPU "
+             "thread), {} pipelines taken, {} draws skipped while building, {} draws waited "
+             "({:.1f} ms), {} failed and translated here; {} building",
+             stats.submitted, ms(stats.copy_time), stats.taken, stats.skipped_draws, stats.waited,
+             ms(stats.wait_time), stats.failed, background_jobs.size());
+    const auto last_log = stats.last_log;
+    stats = {};
+    stats.last_log = last_log;
+}
+
 /// Returns `pipeline` when it is built or the current draw must wait for it, and nullptr when the
 /// draw may be skipped while it builds. Each nullptr returned for an unbuilt pipeline is counted
 /// for the log.
@@ -2787,37 +2957,8 @@ GraphicsPipeline* PipelineCache::BuiltPipeline(GraphicsPipeline* pipeline) noexc
             return pipeline;
         }
     }
-    // A native draw counts as depth-tested only when every render target it writes color into
-    // was first written in an earlier frame, which the title redraws every frame: Mario Kart World
-    // bakes terrain once with depth-tested draws (b7980efd7), and a bound depth buffer alone
-    // doesn't test (Eglantine #874).
-    const auto writes_color = [&regs](u32 rt_index) {
-        return rt_index < Maxwell::NumRenderTargets &&
-               regs.rt[rt_index].format != Tegra::RenderTargetFormat::NONE &&
-               regs.color_mask[regs.color_mask_common ? 0 : rt_index].raw != 0;
-    };
-    const bool depth_tested =
-        native
-            ? mode != NativePendingMode::Wait && regs.zeta_enable != 0 &&
-                  regs.depth_test_enable != 0 &&
-                  ColorWritesHaveHistory(
-                      std::min<u32>(regs.rt_control.count,
-                                    static_cast<u32>(Maxwell::NumRenderTargets)),
-                      [&regs](u32 i) { return regs.rt_control.Map(i); }, writes_color,
-                      [this](u32 rt_index) {
-                          if (!VideoCommon::GpuSplit::LendsToRender()) {
-                              return texture_cache.ColorTargetWrittenBeforeThisFrame(rt_index);
-                          }
-                          // An unlent draw's lookup asks GPURender's texture cache.
-                          auto& split = VideoCommon::GpuSplit::Get();
-                          split.NoteLookupLend();
-                          bool written{};
-                          split.LendRender([&] {
-                              written = texture_cache.ColorTargetWrittenBeforeThisFrame(rt_index);
-                          });
-                          return written;
-                      })
-            : regs.zeta_enable != 0;
+    const bool depth_tested = native ? mode != NativePendingMode::Wait && NativeDrawDepthTested()
+                                     : regs.zeta_enable != 0;
     // Native draws are judged by the heuristic only when a mode other than Wait is chosen.
     const bool can_discard = CanDiscardPendingDraw(
         native, depth_tested, draw_state.draw_element_count, draw_state.draw_element_count,
@@ -3719,20 +3860,28 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     ShaderPools& pools = emit_pools ? *emit_pools : main_pools;
     auto pipeline{CreateGraphicsPipeline(pools, graphics_key, environments.Span(), nullptr, true,
                                          std::move(emit_pools), parallel ? &*parallel : nullptr)};
-    if (!pipeline || pipeline_cache_filename.empty()) {
-        return pipeline;
+    if (pipeline && !pipeline_cache_filename.empty()) {
+        RecordLiveGraphicsPipeline(graphics_key, environments);
+    }
+    return pipeline;
+}
+
+void PipelineCache::RecordLiveGraphicsPipeline(const GraphicsPipelineCacheKey& key,
+                                               GraphicsEnvironments& environments) {
+    if (pipeline_cache_filename.empty()) {
+        return;
     }
     const bool incomplete_record = [&] {
         std::scoped_lock lock{incomplete_prebuilds_mutex};
-        return incomplete_prebuilds.erase(graphics_key.Hash()) != 0;
+        return incomplete_prebuilds.erase(key.Hash()) != 0;
     }();
-    if (disk_pipelines.contains(graphics_key.Hash()) && !incomplete_record) {
+    if (disk_pipelines.contains(key.Hash()) && !incomplete_record) {
         // In the disk cache already, only not built at boot.
         QueueVulkanPipelineCacheFlush();
-        return pipeline;
+        return;
     }
-    disk_pipelines.insert(graphics_key.Hash());
-    serialization_thread.QueueWork([this, key = graphics_key, envs = std::move(environments.envs)] {
+    disk_pipelines.insert(key.Hash());
+    serialization_thread.QueueWork([this, key, envs = std::move(environments.envs)] {
         boost::container::static_vector<const GenericEnvironment*, Maxwell::MaxShaderProgram>
             env_ptrs;
         for (size_t index = 0; index < Maxwell::MaxShaderProgram; ++index) {
@@ -3749,7 +3898,6 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
         }
     });
     QueueVulkanPipelineCacheFlush();
-    return pipeline;
 }
 
 ComputePipelineCacheEntry PipelineCache::CreateComputePipeline(const ComputePipelineCacheKey& key,
