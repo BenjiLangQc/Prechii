@@ -12,7 +12,7 @@ TEST_CASE("Lichii keeps its data apart from Eden's", "[fs]") {
     if (data.filename() == "user") {
         SKIP("portable user directory in use");
     }
-    CHECK(data.filename() == "lichii");
+    CHECK(data.filename() == "prechii");
     CHECK(GetLegacyPath(LegacyEdenDir).filename() == "eden");
     CHECK(GetLegacyPath(LegacyEdenDir).parent_path() == data.parent_path());
 }

@@ -104,7 +104,7 @@ static void SetUpNvidiaShaderDiskCache() {
             base = std::filesystem::path{home} / ".cache";
         }
         if (!base.empty()) {
-            const std::filesystem::path folder = base / "lichii" / "nvidia";
+            const std::filesystem::path folder = base / "prechii" / "nvidia";
             std::error_code ec;
             std::filesystem::create_directories(folder, ec);
             if (!ec) {
@@ -152,7 +152,7 @@ int main(int argc, char* argv[]) {
 
     // Init settings params
     QCoreApplication::setOrganizationName(QStringLiteral("eden"));
-    QCoreApplication::setApplicationName(QStringLiteral("Lichii"));
+    QCoreApplication::setApplicationName(QStringLiteral("Prechii"));
 
     // Increases the maximum open file limit.
     // TODO: This should be common to all frontends.

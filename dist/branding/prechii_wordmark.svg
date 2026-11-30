@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 450 192">
+  <!-- Prechii wordmark. Rendered to dist/lichii_wordmark(@2x).png by make_prechii_assets.py. Uses Segoe UI Black from Windows. -->
+  <text x="225" y="138" text-anchor="middle" font-family="Segoe UI" font-weight="900" font-size="132" letter-spacing="-4"><tspan fill="#E8475C">pre</tspan><tspan fill="#C8243B">chii</tspan></text>
+</svg>
