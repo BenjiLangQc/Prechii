@@ -28,6 +28,7 @@
 #include "video_core/host_shaders/ocarina_motion_view_comp_spv.h"
 #include "video_core/host_shaders/ocarina_dlss_effects_base_comp_spv.h"
 #include "video_core/host_shaders/ocarina_dlss_effects_comp_spv.h"
+#include "video_core/renderer_vulkan/present/amd_frame_gen.h"
 #include "video_core/renderer_vulkan/vk_master_semaphore.h"
 #ifdef EGLANTINE_STREAMLINE
 #include "video_core/renderer_vulkan/vk_streamline_dlss.h"
@@ -877,6 +878,8 @@ struct OcarinaUpscaler::Impl {
     vk::ImageView native_scene_view;
     vk::Image composite;
     vk::ImageView composite_view;
+    vk::Image hudless;
+    vk::ImageView hudless_view;
     std::unique_ptr<OcarinaColorPass> reference_pass;
     std::unique_ptr<OcarinaCompositePass> composite_pass;
     vk::Sampler linear_sampler;
@@ -1007,6 +1010,34 @@ void OcarinaUpscaler::MarkEffects(VkImageView scene, u64 frame) {
     effects.marked_frame = frame;
 }
 
+void OcarinaUpscaler::CompositeHudless4k(u64 frame) {
+    auto& state = *impl;
+    if (!state.composite_pass || state.composited_frame != frame) {
+        return;
+    }
+    if (!state.hudless) {
+        constexpr VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+        state.hudless = CreateOcarinaImage(state.allocator, {3840, 2160}, format,
+                                          VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                              VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        state.hudless_view = CreateOcarinaView(state.device, *state.hudless, format);
+    }
+    state.scheduler.RequestOutsideRenderPassOperationContext();
+    state.queue.Acquire(state.scheduler, 4);
+    const auto sampler = state.LinearSampler();
+    state.queue.AddSampledImage(state.OutputView(), sampler);
+    state.queue.AddSampledImage(*state.native_scene_view, sampler);
+    state.queue.AddSampledImage(*state.native_scene_view, sampler);
+    state.queue.AddImage(*state.hudless_view);
+    state.composite_pass->Record(state.scheduler, state.queue.UpdateData(), *state.hudless, *this,
+                                 frame);
+    state.scheduler.InvalidateState();
+}
+
+VkImage OcarinaUpscaler::HudlessImage() const {
+    return *impl->hudless;
+}
+
 VkImage OcarinaUpscaler::CompositedImage() const {
     return *impl->composite;
 }
@@ -1019,7 +1050,7 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
                             VkExtent2D output_extent, VkExtent2D target_extent,
                             const Matrix& current, const Matrix& previous,
                             std::span<const OcarinaActorMesh> actors, VkImage depth_image, u64 frame,
-                            std::array<f32, 2> jitter, [[maybe_unused]] VkExtent2D depth_extent) {
+                            std::array<f32, 2> jitter, VkExtent2D depth_extent) {
     auto& state = *impl;
     if (state.last_frame == frame || state.Failed()) {
         return false;
@@ -1190,6 +1221,17 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
         }
     }
     state.output_fsr4 = used_fsr4;
+    if (AmdFrameGen* const amd_frame_gen = AmdFrameGen::Active()) {
+        amd_frame_gen->Prepare(state.scheduler, {
+            .depth = depth_image,
+            .motion = *resources.motion,
+            .render_size = extent,
+            .depth_size = depth_extent,
+            .jitter = jitter,
+            .reset = reset,
+            .view_projection = current,
+        });
+    }
     // A resize can submit the inputs before recording evaluation, so keep the later tick.
     resources.tick = state.scheduler.CurrentTick();
     // 1 motion, 2 depth near the far plane

@@ -193,6 +193,10 @@ public:
     Tegra::Engines::AccelerateDMAInterface& AccessAccelerateDMA() override;
     void AccelerateInlineToMemory(GPUVAddr address, size_t copy_size,
                                   std::span<const u8> memory) override;
+    /// The 4K scene without the HUD for the frame being composited (CompositeHudless4k), once.
+    [[nodiscard]] VkImage TakeOcarinaHudless() noexcept {
+        return std::exchange(oot_hudless, VK_NULL_HANDLE);
+    }
     void LoadDiskResources(u64 title_id, std::stop_token stop_loading,
                            const VideoCore::DiskResourceLoadCallback& callback) override;
 
@@ -470,6 +474,7 @@ private:
     u32 oot_jitter_phases{8}; ///< Halton sequence length for the last FSR frame's scale
     std::optional<u64> oot_4k_scene_frame;
     VkImage oot_4k_guest_present{};
+    VkImage oot_hudless{}; ///< This frame's 4K scene without the HUD, for AMD frame generation
     std::optional<u64> oot_effects_frame;
     GPUVAddr oot_effects_address{};
     VideoCommon::ImageViewId oot_effects_view{};

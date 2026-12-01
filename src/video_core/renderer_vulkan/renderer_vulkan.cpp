@@ -30,6 +30,7 @@
 #ifdef HAS_RESHADE
 #include "video_core/post_processing/fx_chain.h"
 #endif
+#include "video_core/renderer_vulkan/present/amd_frame_gen.h"
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
 #include "video_core/renderer_vulkan/vk_blit_screen.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
@@ -328,6 +329,15 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
     blit_swapchain.DrawToFrame(device, rasterizer, frame, framebuffers,
                               render_window.GetFramebufferLayout(),
                               present_manager.SwapchainImageCount(), output_format.format, output);
+    if (AmdFrameGen* const amd_frame_gen = AmdFrameGen::Active();
+        amd_frame_gen != nullptr && output.color_space == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+        const auto& screen = render_window.GetFramebufferLayout().screen;
+        amd_frame_gen->ComposeHudless(
+            memory_allocator, scheduler, *frame->image, frame->image_format,
+            {frame->width, frame->height}, rasterizer.TakeOcarinaHudless(), {3840, 2160},
+            VkRect2D{.offset = {static_cast<s32>(screen.left), static_cast<s32>(screen.top)},
+                     .extent = {screen.GetWidth(), screen.GetHeight()}});
+    }
 
 #ifdef HAS_LSFG
     void(frame_gen.WantedGenerations(present_manager.MaxExtraFrames(),

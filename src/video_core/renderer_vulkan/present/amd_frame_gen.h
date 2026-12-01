@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <array>
 #include <memory>
 #include <optional>
 #include <string>
@@ -20,6 +21,7 @@
 namespace Vulkan {
 
 class Device;
+class MemoryAllocator;
 class Scheduler;
 
 /// AMD's swapchain replaces vkCreateSwapchainKHR, vkGetSwapchainImagesKHR,
@@ -34,6 +36,17 @@ public:
     struct Providers {
         Provider frame_generation;
         Provider swapchain;
+    };
+
+    /// One frame's inputs for frame generation, as the Ocarina upscaler hands them to DLSS.
+    struct PrepareInputs {
+        VkImage depth{};        ///< D32, [0,1], not inverted, in GENERAL
+        VkImage motion{};       ///< R16G16 in render pixels towards the previous frame, in GENERAL
+        VkExtent2D render_size{};
+        VkExtent2D depth_size{};
+        std::array<f32, 2> jitter{};
+        bool reset{};
+        std::array<f32, 16> view_projection{}; ///< Row-major, clip depth -1 to 1
     };
 
     /// "AMD FSR Frame Generation" is the chosen frame generation, and frame generation is on.
@@ -62,6 +75,16 @@ public:
     void SetHdrMetadata(const VkHdrMetadataEXT& metadata) const;
     /// Waits for AMD's presents in flight, before the device idles for a recreation.
     void WaitForPresents();
+    /// Turns generation on for the frame being made and records AMD's prepare pass with its
+    /// inputs. A frame presented without it is presented as rendered.
+    void Prepare(Scheduler& scheduler, const PrepareInputs& in);
+    /// Builds the frame being presented without the HUD: the frame, with the scene before the
+    /// HUD over the game's area when it is shown 1:1. AMD finds the HUD where the two differ and
+    /// keeps it from the real frame. Without a scene the HUD-less image is the frame itself, in
+    /// which AMD finds no HUD.
+    void ComposeHudless(MemoryAllocator& allocator, Scheduler& scheduler, VkImage frame_image,
+                        VkFormat frame_format, VkExtent2D frame_extent, VkImage scene,
+                        VkExtent2D scene_extent, const VkRect2D& screen);
     /// The game's area of the presented image, from its area of the frame (the rest is letterbox).
     void SetGenerationRect(const VkRect2D& guest, VkExtent2D frame_extent,
                            VkExtent2D swapchain_extent);

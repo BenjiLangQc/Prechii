@@ -3,12 +3,15 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cmath>
 #include <mutex>
 
 #include "common/logging.h"
 #include "common/settings.h"
 #include "video_core/renderer_vulkan/present/amd_frame_gen.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/vulkan_common/vulkan_memory_allocator.h"
 #include "video_core/vulkan_common/ffx_runtime.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 
@@ -79,6 +82,144 @@ std::vector<AmdFrameGen::Provider> Offered(const FfxRuntime::Api& api, const Dev
     return offered;
 }
 
+struct CameraBasis {
+    std::array<f32, 3> position;
+    std::array<f32, 3> right;
+    std::array<f32, 3> up;
+    std::array<f32, 3> forward;
+    f32 near_plane;
+    f32 far_plane;
+    f32 vertical_fov;
+};
+
+/// The camera's position, axes and planes out of the scene's view-projection, as the DLSS-G
+/// path finds them (vk_streamline_dlss.cpp SetCamera).
+std::optional<CameraBasis> FindCamera(const std::array<f32, 16>& view_projection) {
+    using Vector3 = std::array<f64, 3>;
+    const auto row = [&](size_t index) {
+        return std::array<f64, 4>{view_projection[index * 4], view_projection[index * 4 + 1],
+                                  view_projection[index * 4 + 2], view_projection[index * 4 + 3]};
+    };
+    const auto dot = [](const Vector3& a, const Vector3& b) {
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    };
+    const auto xyz = [](const std::array<f64, 4>& r) { return Vector3{r[0], r[1], r[2]}; };
+    auto clip_x = row(0);
+    auto clip_y = row(1);
+    auto clip_z = row(2);
+    auto clip_w = row(3);
+    const f64 scale = std::hypot(clip_w[0], clip_w[1], clip_w[2]);
+    if (!std::isfinite(scale) || scale < 1e-12) {
+        return std::nullopt;
+    }
+    // Clip w is then the distance along the view direction.
+    for (auto* r : {&clip_x, &clip_y, &clip_z, &clip_w}) {
+        for (f64& value : *r) {
+            value /= scale;
+        }
+    }
+    const Vector3 forward = xyz(clip_w);
+    const auto determinant = [](const std::array<Vector3, 3>& m) {
+        return m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) -
+               m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
+               m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    };
+    // The eye is where clip x, y and w are all zero (Cramer's rule).
+    const std::array<Vector3, 3> system{xyz(clip_x), xyz(clip_y), forward};
+    const Vector3 rhs{-clip_x[3], -clip_y[3], -clip_w[3]};
+    const f64 det = determinant(system);
+    if (!std::isfinite(det) || std::abs(det) < 1e-12) {
+        return std::nullopt;
+    }
+    Vector3 position{};
+    for (size_t column = 0; column < 3; ++column) {
+        auto replaced = system;
+        for (size_t i = 0; i < 3; ++i) {
+            replaced[i][column] = rhs[i];
+        }
+        position[column] = determinant(replaced) / det;
+    }
+    const auto without = [&](Vector3 v, const Vector3& direction) {
+        const f64 amount = dot(v, direction);
+        for (size_t i = 0; i < 3; ++i) {
+            v[i] -= amount * direction[i];
+        }
+        return v;
+    };
+    const auto normalize = [&](const Vector3& v) -> std::optional<Vector3> {
+        const f64 length = std::sqrt(dot(v, v));
+        if (!std::isfinite(length) || length < 1e-9) {
+            return std::nullopt;
+        }
+        return Vector3{v[0] / length, v[1] / length, v[2] / length};
+    };
+    const auto right = normalize(without(xyz(clip_x), forward));
+    if (!right) {
+        return std::nullopt;
+    }
+    const auto up = normalize(without(without(xyz(clip_y), forward), *right));
+    if (!up) {
+        return std::nullopt;
+    }
+    // In view space, clip depth (0 to 1) is (a * z + b) / z
+    const f64 a = 0.5 * dot(xyz(clip_z), forward) + 0.5;
+    const f64 b = 0.5 * (dot(xyz(clip_z), position) + clip_z[3]);
+    const f64 near_plane = -b / a;
+    f64 far_plane = b / (1.0 - a);
+    const f64 projection_y = dot(xyz(clip_y), *up);
+    if (!std::isfinite(near_plane) || near_plane <= 0.0 || projection_y <= 0.0) {
+        return std::nullopt;
+    }
+    if (!std::isfinite(far_plane) || far_plane <= near_plane) {
+        far_plane = near_plane * 100000.0;
+    }
+    const auto to_f32 = [](const Vector3& v) {
+        return std::array<f32, 3>{static_cast<f32>(v[0]), static_cast<f32>(v[1]),
+                                  static_cast<f32>(v[2])};
+    };
+    return CameraBasis{
+        .position = to_f32(position),
+        .right = to_f32(*right),
+        .up = to_f32(*up),
+        .forward = to_f32(forward),
+        .near_plane = static_cast<f32>(near_plane),
+        .far_plane = static_cast<f32>(far_plane),
+        .vertical_fov = static_cast<f32>(2.0 * std::atan(1.0 / projection_y)),
+    };
+}
+
+FfxApiResource Resource(VkImage image, VkFormat format, VkExtent2D size, u32 usage) {
+    FfxApiResource resource{};
+    resource.resource = reinterpret_cast<void*>(image);
+    resource.description.type = FFX_API_RESOURCE_TYPE_TEXTURE2D;
+    resource.description.format = ffxApiGetSurfaceFormatVK(format);
+    resource.description.width = size.width;
+    resource.description.height = size.height;
+    resource.description.depth = 1;
+    resource.description.mipCount = 1;
+    resource.description.flags = 0;
+    resource.description.usage = usage;
+    resource.state = FFX_API_RESOURCE_STATE_COMPUTE_READ;
+    return resource;
+}
+
+VkImageMemoryBarrier Barrier(VkImage image, VkImageAspectFlags aspect, VkAccessFlags src_access,
+                             VkAccessFlags dst_access, VkImageLayout old_layout,
+                             VkImageLayout new_layout) {
+    return VkImageMemoryBarrier{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .pNext = nullptr,
+        .srcAccessMask = src_access,
+        .dstAccessMask = dst_access,
+        .oldLayout = old_layout,
+        .newLayout = new_layout,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = image,
+        .subresourceRange = {aspect, 0, 1, 0, 1},
+    };
+}
+
 std::string Names(const std::vector<AmdFrameGen::Provider>& providers) {
     std::string names;
     for (const auto& provider : providers) {
@@ -104,6 +245,19 @@ struct AmdFrameGen::Impl {
     u64 frame_id{};
     std::optional<u64> configured;
     FfxApiRect2D generation_rect{};
+    std::optional<std::chrono::steady_clock::time_point> last_prepare;
+    bool logged_generation{};
+    // HUD-less back buffers, one per frame in flight: generation reads frame N's while frame
+    // N+1 is made.
+    std::array<vk::Image, 3> hudless;
+    VkExtent2D hudless_extent{};
+    VkFormat hudless_format{};
+    bool hudless_ready{};
+    bool logged_hudless{};
+
+    [[nodiscard]] VkImage HudlessFor(u64 frame) const {
+        return *hudless[frame % hudless.size()];
+    }
 
     void Configure(bool enabled) {
         ffxConfigureDescFrameGeneration config{};
@@ -115,6 +269,11 @@ struct AmdFrameGen::Impl {
         config.allowAsyncWorkloads = true;
         config.generationRect = generation_rect;
         config.frameID = frame_id;
+        if (enabled && hudless_ready && hudless_extent.width == display_size.width &&
+            hudless_extent.height == display_size.height && hudless_format == format) {
+            config.HUDLessColor = Resource(HudlessFor(frame_id), hudless_format, hudless_extent, 0);
+            config.HUDLessColor.state = FFX_API_RESOURCE_STATE_GENERIC_READ;
+        }
         if (const auto result = api->configure(&frame_gen_context, &config.header);
             result != FFX_API_RETURN_OK) {
             LOG_ERROR(Render_Vulkan, "AMD FSR frame generation: ffxConfigure returned {}", result);
@@ -125,6 +284,12 @@ struct AmdFrameGen::Impl {
     /// AMD's swapchain calls this inside present to record frame generation.
     static ffxReturnCode_t Generate(ffxDispatchDescFrameGeneration* params, void* context) {
         auto* const self = static_cast<Impl*>(context);
+        if (!std::exchange(self->logged_generation, true)) {
+            LOG_INFO(Render_Vulkan,
+                     "AMD FSR frame generation: AMD's swapchain asks for {} generated frame(s) "
+                     "per real frame",
+                     params->numGeneratedFrames);
+        }
         params->backbufferTransferFunction = self->hdr ? FFX_API_BACKBUFFER_TRANSFER_FUNCTION_PQ
                                                        : FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
         if (self->hdr) {
@@ -400,6 +565,209 @@ void AmdFrameGen::SetHdrMetadata(const VkHdrMetadataEXT& metadata) const {
 
 void AmdFrameGen::WaitForPresents() {
     impl->WaitForPresents();
+}
+
+void AmdFrameGen::Prepare(Scheduler& scheduler, const PrepareInputs& in) {
+    auto& state = *impl;
+    if (state.frame_gen_context == nullptr || state.configured == state.frame_id) {
+        return;
+    }
+    if (in.depth_size.width != in.render_size.width ||
+        in.depth_size.height != in.render_size.height) {
+        // AMD reads depth and motion at one size
+        static bool logged{};
+        if (!std::exchange(logged, true)) {
+            LOG_WARNING(Render_Vulkan,
+                        "AMD FSR frame generation: depth is {}x{}, the scene {}x{}; frames aren't "
+                        "generated",
+                        in.depth_size.width, in.depth_size.height, in.render_size.width,
+                        in.render_size.height);
+        }
+        return;
+    }
+    const auto camera = FindCamera(in.view_projection);
+    if (!camera) {
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    const f32 elapsed =
+        state.last_prepare
+            ? std::chrono::duration<f32, std::milli>(now - *state.last_prepare).count()
+            : 16.67f;
+    state.last_prepare = now;
+    state.Configure(true);
+
+    ffxDispatchDescFrameGenerationPrepareV2 prepare{};
+    prepare.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION_PREPARE_V2;
+    prepare.frameID = state.frame_id;
+    prepare.flags = 0;
+    prepare.renderSize = {in.render_size.width, in.render_size.height};
+    prepare.jitterOffset = {in.jitter[0], in.jitter[1]};
+    prepare.motionVectorScale = {1.0f, 1.0f};
+    prepare.frameTimeDelta = elapsed;
+    prepare.reset = in.reset;
+    prepare.cameraNear = camera->near_plane;
+    prepare.cameraFar = camera->far_plane;
+    prepare.cameraFovAngleVertical = camera->vertical_fov;
+    prepare.viewSpaceToMetersFactor = 1.0f;
+    prepare.depth = Resource(in.depth, VK_FORMAT_D32_SFLOAT, in.render_size,
+                             FFX_API_RESOURCE_USAGE_DEPTHTARGET);
+    prepare.motionVectors = Resource(in.motion, VK_FORMAT_R16G16_SFLOAT, in.render_size, 0);
+    std::ranges::copy(camera->position, prepare.cameraPosition);
+    std::ranges::copy(camera->up, prepare.cameraUp);
+    std::ranges::copy(camera->right, prepare.cameraRight);
+    std::ranges::copy(camera->forward, prepare.cameraForward);
+
+    scheduler.RequestOutsideRenderPassOperationContext();
+    scheduler.Record([impl = impl.get(), prepare, depth = in.depth,
+                      motion = in.motion](vk::CommandBuffer cmdbuf) {
+        constexpr VkAccessFlags WRITES =
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+            VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+        // The inputs stay in GENERAL otherwise; AMD reads them as sampled images
+        const std::array to_read{
+            Barrier(depth, VK_IMAGE_ASPECT_DEPTH_BIT, WRITES, VK_ACCESS_SHADER_READ_BIT,
+                    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
+            Barrier(motion, VK_IMAGE_ASPECT_COLOR_BIT, WRITES, VK_ACCESS_SHADER_READ_BIT,
+                    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
+        };
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, {}, {}, to_read);
+        ffxDispatchDescFrameGenerationPrepareV2 recorded = prepare;
+        recorded.commandList = static_cast<void*>(*cmdbuf);
+        if (const auto result = impl->api->dispatch(&impl->frame_gen_context, &recorded.header);
+            result != FFX_API_RETURN_OK) {
+            static bool logged{};
+            if (!std::exchange(logged, true)) {
+                LOG_ERROR(Render_Vulkan, "AMD FSR frame generation: prepare returned {}", result);
+            }
+        }
+        const std::array back{
+            Barrier(depth, VK_IMAGE_ASPECT_DEPTH_BIT, VK_ACCESS_SHADER_READ_BIT, 0,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL),
+            Barrier(motion, VK_IMAGE_ASPECT_COLOR_BIT, VK_ACCESS_SHADER_READ_BIT, 0,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL),
+        };
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                               VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, {}, {}, back);
+    });
+}
+
+void AmdFrameGen::ComposeHudless(MemoryAllocator& allocator, Scheduler& scheduler,
+                                 VkImage frame_image, VkFormat frame_format,
+                                 VkExtent2D frame_extent, VkImage scene, VkExtent2D scene_extent,
+                                 const VkRect2D& screen) {
+    auto& state = *impl;
+    if (state.frame_gen_context == nullptr) {
+        return;
+    }
+    const bool fresh = !state.hudless[0] || state.hudless_extent.width != frame_extent.width ||
+                       state.hudless_extent.height != frame_extent.height ||
+                       state.hudless_format != frame_format;
+    if (fresh) {
+        scheduler.Finish(); // the old images may still be read
+        for (auto& image : state.hudless) {
+            image = allocator.CreateImage(VkImageCreateInfo{
+                .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                .pNext = nullptr,
+                .flags = 0,
+                .imageType = VK_IMAGE_TYPE_2D,
+                .format = frame_format,
+                .extent = {frame_extent.width, frame_extent.height, 1},
+                .mipLevels = 1,
+                .arrayLayers = 1,
+                .samples = VK_SAMPLE_COUNT_1_BIT,
+                .tiling = VK_IMAGE_TILING_OPTIMAL,
+                .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                .queueFamilyIndexCount = 0,
+                .pQueueFamilyIndices = nullptr,
+                .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+            });
+        }
+        state.hudless_extent = frame_extent;
+        state.hudless_format = frame_format;
+    }
+    // The scene goes over the game's area only where it is shown 1:1
+    const bool one_to_one = scene != VK_NULL_HANDLE &&
+                            screen.extent.width == scene_extent.width &&
+                            screen.extent.height == scene_extent.height &&
+                            screen.offset.x >= 0 && screen.offset.y >= 0 &&
+                            screen.offset.x + screen.extent.width <= frame_extent.width &&
+                            screen.offset.y + screen.extent.height <= frame_extent.height;
+    if (!std::exchange(state.logged_hudless, true)) {
+        LOG_INFO(Render_Vulkan,
+                 "AMD FSR frame generation: HUD-less input {} ({}x{} frame, game area {}x{})",
+                 one_to_one ? "from the scene before the HUD" : "is the frame itself (no 1:1 scene)",
+                 frame_extent.width, frame_extent.height, screen.extent.width,
+                 screen.extent.height);
+    }
+    const VkImage target = state.HudlessFor(state.frame_id);
+    scheduler.RequestOutsideRenderPassOperationContext();
+    scheduler.Record([fresh, images = std::array{*state.hudless[0], *state.hudless[1],
+                                                 *state.hudless[2]},
+                      target, frame_image, frame_extent, scene = one_to_one ? scene : VK_NULL_HANDLE,
+                      screen](vk::CommandBuffer cmdbuf) {
+        if (fresh) {
+            std::array<VkImageMemoryBarrier, 3> init{};
+            for (size_t i = 0; i < init.size(); ++i) {
+                init[i] = Barrier(images[i], VK_IMAGE_ASPECT_COLOR_BIT, 0, 0,
+                                  VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+            }
+            cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                                   VK_PIPELINE_STAGE_TRANSFER_BIT, 0, {}, {}, init);
+        }
+        const VkMemoryBarrier before{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .pNext = nullptr,
+            .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+        };
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                               0, before);
+        constexpr VkImageSubresourceLayers LAYERS{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        const VkImageCopy copy{
+            .srcSubresource = LAYERS,
+            .srcOffset = {0, 0, 0},
+            .dstSubresource = LAYERS,
+            .dstOffset = {0, 0, 0},
+            .extent = {frame_extent.width, frame_extent.height, 1},
+        };
+        cmdbuf.CopyImage(frame_image, VK_IMAGE_LAYOUT_GENERAL, target, VK_IMAGE_LAYOUT_GENERAL,
+                         copy);
+        if (scene != VK_NULL_HANDLE) {
+            const VkMemoryBarrier copied{
+                .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                .pNext = nullptr,
+                .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            };
+            cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                   0, copied);
+            // Same size: a nearest blit only reorders the channels (RGBA into the frame's BGRA)
+            const s32 right = screen.offset.x + static_cast<s32>(screen.extent.width);
+            const s32 bottom = screen.offset.y + static_cast<s32>(screen.extent.height);
+            const VkImageBlit blit{
+                .srcSubresource = LAYERS,
+                .srcOffsets = {{0, 0, 0},
+                               {static_cast<s32>(screen.extent.width),
+                                static_cast<s32>(screen.extent.height), 1}},
+                .dstSubresource = LAYERS,
+                .dstOffsets = {{screen.offset.x, screen.offset.y, 0}, {right, bottom, 1}},
+            };
+            cmdbuf.BlitImage(scene, VK_IMAGE_LAYOUT_GENERAL, target, VK_IMAGE_LAYOUT_GENERAL,
+                             blit, VK_FILTER_NEAREST);
+        }
+        const VkMemoryBarrier after{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .pNext = nullptr,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT,
+        };
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                               0, after);
+    });
+    state.hudless_ready = true;
 }
 
 void AmdFrameGen::SetGenerationRect(const VkRect2D& guest, VkExtent2D frame_extent,

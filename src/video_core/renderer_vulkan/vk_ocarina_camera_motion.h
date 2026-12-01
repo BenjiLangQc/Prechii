@@ -82,6 +82,10 @@ public:
     void MarkEffects(VkImageView scene, u64 frame);
     VkImage CompositedImage() const;
     VkImageView CompositedView() const;
+    /// Composite4k with the scene before the HUD in place of the guest image: the 4K scene
+    /// without the HUD, encoded as the presented one (AMD frame generation's HUD-less input).
+    void CompositeHudless4k(u64 frame);
+    VkImage HudlessImage() const;
 
     /// Queue motion, temporal evaluation and guest writeback for one frame. A false return leaves
     /// the guest dispatch in charge. The scheduler checks EvaluationFailed before skipping it.
