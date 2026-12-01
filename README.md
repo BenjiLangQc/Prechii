@@ -11,17 +11,20 @@
 
 # Prechii
 
-Prechii is an experimental, open-source Nintendo Switch 2 emulator focused on **The Legend of Zelda: Ocarina of Time**. It is a fork of [Lichii](https://github.com/zortos293/Lichii) by zortos293, which builds on Eglantine, Eden, yuzu and Sudachi.
+**Ocarina of Time, with precision.**
+
+Prechii is an experimental, open-source Nintendo Switch 2 emulator focused on **The Legend of Zelda: Ocarina of Time**. It is a fork of [Lichii](https://github.com/zortos293/Lichii) by zortos293, which builds on Eglantine, Eden, yuzu and Sudachi. The name is short for precision: every pixel the upscaler draws and every frame it generates should land where the game put it, without smearing, stripes or stutter.
 
 This is an independent fork. It is not an official Lichii release, and neither Prechii nor Lichii is affiliated with Nintendo.
 
 ## What Prechii adds
 
-Work in progress, in this order:
+- **Motion vectors for every character.** Lichii gives DLSS and frame generation real motion only for the camera and Link, so moving NPCs smear. Prechii gives every skinned character its own motion.
+- **Jittered DLSS.** DLSS now gets the same sub-pixel camera jitter as FSR, so skies, sunsets and haze no longer build horizontal stripes (also sent upstream as [zortos293/Lichii#2764](https://github.com/zortos293/Lichii/pull/2764)).
+- **Fewer shader hitches.** Draws whose pipeline isn't built yet are skipped by default, and their shaders translate in the background instead of on the GPU thread. On a cold shader cache this cut frames over 100 ms from 49 to 4 on the same route, with no visible pop-in.
+- **Upscaler debug views** (`PRECHII_MOTION_VIEW=1` for motion, `=2` for depth near the far plane) to check what DLSS and FSR are given.
 
-1. **Shader precompilation.** Build Ocarina of Time's shaders from your own game files before you play, so the first run doesn't stutter. Lichii's "Precompile All Shaders" builds compute shaders from the game files but discards them after compiling; Prechii keeps them so the game doesn't compile them again in play.
-2. **Motion vectors for every character.** Lichii and its forks give DLSS and frame generation real motion only for the camera and Link, so moving NPCs smear. Prechii extends that to other animated characters.
-3. **DLSS and FSR frame generation tuned for Ocarina of Time,** building on Lichii's DLSS Frame Generation.
+Next: shader precompilation that keeps the compute shaders Lichii's "Precompile All Shaders" builds and then discards, and DLSS and FSR frame generation tuned for Ocarina of Time.
 
 Nothing in this repository or its releases contains game files, keys, firmware, shader caches or recipes. Everything Prechii precompiles comes from the player's own game files on the player's own PC.
 

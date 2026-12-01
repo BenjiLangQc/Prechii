@@ -63,6 +63,7 @@
 #include "video_core/gpu.h"
 #include "video_core/renderer_base.h"
 #include "lichii/bootmanager.h"
+#include "lichii/brand.h"
 #include "lichii/main_window.h"
 
 #include "qt_common/render/context.h"
@@ -126,7 +127,8 @@ struct NullRenderWidget : public RenderWidget {
 GRenderWindow::GRenderWindow(MainWindow* parent,
                              std::shared_ptr<InputCommon::InputSubsystem> input_subsystem_)
     : QWidget(parent), input_subsystem{std::move(input_subsystem_)} {
-    setWindowTitle(QStringLiteral("Lichii %1 | %2-%3")
+    setWindowTitle(QStringLiteral("%1 %2 | %3-%4")
+                       .arg(QString::fromLatin1(Brand::Name))
                        .arg(QString::fromUtf8(Common::g_build_name),
                             QString::fromUtf8(Common::g_scm_branch),
                             QString::fromUtf8(Common::g_scm_desc)));

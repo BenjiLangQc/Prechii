@@ -22,6 +22,8 @@
 #include <QSet>
 #include <QTimer>
 #include <QTranslator>
+
+#include "lichii/brand.h"
 #include <qaction.h>
 
 #include "common/common_types.h"
@@ -704,6 +706,7 @@ private:
     HotkeyRegistry hotkey_registry;
 
     QTranslator translator;
+    Brand::Translator brand_translator{&translator};
 
     // Install progress dialog
     QProgressDialog* install_progress = nullptr;

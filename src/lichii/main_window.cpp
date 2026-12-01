@@ -7846,6 +7846,9 @@ void MainWindow::LoadTranslation() {
         LOG_WARNING(Frontend, "No UI translation for \"{}\" in this build, showing English",
                     language);
     }
+    // Last installed is asked first, so the name swap goes over the language just loaded
+    qApp->removeTranslator(&brand_translator);
+    qApp->installTranslator(&brand_translator);
 }
 
 void MainWindow::OnLanguageChanged(const QString& locale) {

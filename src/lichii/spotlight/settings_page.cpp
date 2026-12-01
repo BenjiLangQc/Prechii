@@ -39,6 +39,7 @@
 #include <QVBoxLayout>
 #include "common/scm_rev.h"
 #include "common/settings.h"
+#include "lichii/brand.h"
 #include "lichii/configuration/configuration_shared.h"
 #include "lichii/configuration/shared_widget.h"
 #include "lichii/spotlight/settings_page.h"
@@ -1159,7 +1160,8 @@ QString BuildLabel() {
     if (tag.startsWith(QStringLiteral("build-"))) {
         return QObject::tr("Lichii · build %1").arg(tag.mid(6));
     }
-    return QStringLiteral("Lichii · %1").arg(QString::fromUtf8(Common::g_scm_rev).left(8));
+    return QStringLiteral("%1 · %2").arg(QString::fromLatin1(Brand::Name),
+                                         QString::fromUtf8(Common::g_scm_rev).left(8));
 }
 
 QString KeyOf(const QWidget* widget) {

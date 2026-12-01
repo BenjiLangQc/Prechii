@@ -147,10 +147,10 @@ AboutDialog::AboutDialog(QWidget* parent) : Spotlight::Dialog(parent) {
 
     auto* about = AboutLabel(this, QStringLiteral("labelAbout"), Spotlight::Font(13, 400),
                              Spotlight::Color::TextSecondary());
-    about->setText(tr("Prechii is an experimental open-source Nintendo Switch 2 emulator focused "
-                      "on The Legend of Zelda: Ocarina of Time. It is a fork of Lichii by "
-                      "zortos293, which is based on Eglantine and Eden.\n\nThis software should "
-                      "not be used to play games you have not legally obtained."));
+    about->setText(tr("Prechii is an experimental open-source Nintendo Switch 2 emulator built for "
+                      "precision in The Legend of Zelda: Ocarina of Time. It is a fork of Lichii "
+                      "by zortos293, which is based on Eglantine and Eden.\n\nThis software "
+                      "should not be used to play games you have not legally obtained."));
     layout->addWidget(about);
 
     auto* links = new QWidget(this);
