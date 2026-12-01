@@ -332,11 +332,21 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
     if (AmdFrameGen* const amd_frame_gen = AmdFrameGen::Active();
         amd_frame_gen != nullptr && output.color_space == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
         const auto& screen = render_window.GetFramebufferLayout().screen;
-        amd_frame_gen->ComposeHudless(
-            memory_allocator, scheduler, *frame->image, frame->image_format,
-            {frame->width, frame->height}, rasterizer.TakeOcarinaHudless(), {3840, 2160},
-            VkRect2D{.offset = {static_cast<s32>(screen.left), static_cast<s32>(screen.top)},
-                     .extent = {screen.GetWidth(), screen.GetHeight()}});
+        const VkRect2D area{
+            .offset = {static_cast<s32>(screen.left), static_cast<s32>(screen.top)},
+            .extent = {screen.GetWidth(), screen.GetHeight()},
+        };
+        VkImage scene = rasterizer.TakeOcarinaHudless();
+        VkExtent2D scene_extent{3840, 2160};
+        if (scene != VK_NULL_HANDLE &&
+            (area.extent.width != scene_extent.width || area.extent.height != scene_extent.height)) {
+            // A window: the 4K scene can't go over the game's area as is
+            scene = rasterizer.OcarinaHudlessForWindow(*frame->image_view, area.offset, area.extent);
+            scene_extent = area.extent;
+        }
+        amd_frame_gen->ComposeHudless(memory_allocator, scheduler, *frame->image,
+                                      frame->image_format, {frame->width, frame->height}, scene,
+                                      scene_extent, area);
     }
 
 #ifdef HAS_LSFG

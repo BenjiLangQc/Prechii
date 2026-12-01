@@ -22,6 +22,7 @@
 #include "video_core/renderer_vulkan/vk_fsr4_upscaler.h"
 #include "video_core/host_shaders/ocarina_dlss_color_comp_spv.h"
 #include "video_core/host_shaders/ocarina_dlss_output_comp_spv.h"
+#include "video_core/host_shaders/ocarina_amd_hudless_window_comp_spv.h"
 #include "video_core/host_shaders/ocarina_dlss_4k_composite_comp_spv.h"
 #include "video_core/host_shaders/ocarina_dlss_4k_reference_comp_spv.h"
 #include "video_core/host_shaders/ocarina_dlss_bias_comp_spv.h"
@@ -881,6 +882,10 @@ struct OcarinaUpscaler::Impl {
     vk::ImageView composite_view;
     vk::Image hudless;
     vk::ImageView hudless_view;
+    vk::Image window_hudless;
+    vk::ImageView window_hudless_view;
+    VkExtent2D window_hudless_extent{};
+    std::unique_ptr<OcarinaEffectsPass<3>> window_hudless_pass;
     std::unique_ptr<OcarinaColorPass> reference_pass;
     std::unique_ptr<OcarinaCompositePass> composite_pass;
     vk::Sampler linear_sampler;
@@ -1037,6 +1042,45 @@ void OcarinaUpscaler::CompositeHudless4k(u64 frame) {
 
 VkImage OcarinaUpscaler::HudlessImage() const {
     return *impl->hudless;
+}
+
+VkImage OcarinaUpscaler::HudlessForWindow(VkImageView frame_view, VkOffset2D offset,
+                                          VkExtent2D extent, u64 frame) {
+    auto& state = *impl;
+    if (!state.hudless || state.composited_frame != frame || extent.width == 0 ||
+        extent.height == 0 || offset.x < 0 || offset.y < 0 || offset.x > 0xffff ||
+        offset.y > 0xffff) {
+        return VK_NULL_HANDLE;
+    }
+    if (!state.window_hudless_pass) {
+        state.window_hudless_pass = std::make_unique<OcarinaEffectsPass<3>>(
+            state.device, state.scheduler, state.pool, OCARINA_AMD_HUDLESS_WINDOW_COMP_SPV);
+    }
+    if (!state.window_hudless || state.window_hudless_extent.width != extent.width ||
+        state.window_hudless_extent.height != extent.height) {
+        if (state.window_hudless) {
+            state.scheduler.Finish(); // the old image may still be read
+        }
+        constexpr VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+        state.window_hudless = CreateOcarinaImage(
+            state.allocator, extent, format,
+            VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        state.window_hudless_view = CreateOcarinaView(state.device, *state.window_hudless, format);
+        state.window_hudless_extent = extent;
+    }
+    state.scheduler.RequestOutsideRenderPassOperationContext();
+    state.queue.Acquire(state.scheduler, 4);
+    const auto sampler = state.LinearSampler();
+    state.queue.AddSampledImage(frame_view, sampler);
+    state.queue.AddSampledImage(*state.composite_view, sampler);
+    state.queue.AddSampledImage(*state.hudless_view, sampler);
+    state.queue.AddImage(*state.window_hudless_view);
+    state.window_hudless_pass->Record(state.scheduler, state.queue.UpdateData(),
+                                      *state.window_hudless, extent,
+                                      static_cast<u32>(offset.x) |
+                                          (static_cast<u32>(offset.y) << 16));
+    state.scheduler.InvalidateState();
+    return *state.window_hudless;
 }
 
 VkImage OcarinaUpscaler::CompositedImage() const {

@@ -6335,6 +6335,14 @@ void RasterizerVulkan::AccelerateInlineToMemory(GPUVAddr address, size_t copy_si
     pipeline_cache.InvalidateRegion(*cpu_addr, copy_size);
 }
 
+VkImage RasterizerVulkan::OcarinaHudlessForWindow(VkImageView frame_view, VkOffset2D offset,
+                                                  VkExtent2D extent) {
+    if (!oot_live_dlss) {
+        return VK_NULL_HANDLE;
+    }
+    return oot_live_dlss->HudlessForWindow(frame_view, offset, extent, render_trace_frame);
+}
+
 std::optional<FramebufferTextureInfo> RasterizerVulkan::AccelerateDisplay(
     const Tegra::FramebufferConfig& config, DAddr framebuffer_addr, u32 pixel_stride) {
     RENDER_LEND_RESULT(AccelerateDisplay(config, framebuffer_addr, pixel_stride))

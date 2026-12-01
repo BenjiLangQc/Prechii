@@ -86,6 +86,11 @@ public:
     /// without the HUD, encoded as the presented one (AMD frame generation's HUD-less input).
     void CompositeHudless4k(u64 frame);
     VkImage HudlessImage() const;
+    /// The HUD-less input for a game area that isn't 4K: the presented frame (frame_view, with
+    /// the game at offset) outside the HUD, the 4K scene scaled to extent under it. Null unless
+    /// CompositeHudless4k ran this frame.
+    VkImage HudlessForWindow(VkImageView frame_view, VkOffset2D offset, VkExtent2D extent,
+                             u64 frame);
 
     /// Queue motion, temporal evaluation and guest writeback for one frame. A false return leaves
     /// the guest dispatch in charge. The scheduler checks EvaluationFailed before skipping it.

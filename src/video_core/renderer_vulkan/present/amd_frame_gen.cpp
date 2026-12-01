@@ -254,7 +254,7 @@ struct AmdFrameGen::Impl {
     VkExtent2D hudless_extent{};
     VkFormat hudless_format{};
     bool hudless_ready{};
-    bool logged_hudless{};
+    std::optional<bool> logged_hudless; ///< Whether the last logged input was the scene
 
     [[nodiscard]] VkImage HudlessFor(u64 frame) const {
         return *hudless[frame % hudless.size()];
@@ -703,7 +703,7 @@ void AmdFrameGen::ComposeHudless(MemoryAllocator& allocator, Scheduler& schedule
                             screen.offset.x >= 0 && screen.offset.y >= 0 &&
                             screen.offset.x + screen.extent.width <= frame_extent.width &&
                             screen.offset.y + screen.extent.height <= frame_extent.height;
-    if (!std::exchange(state.logged_hudless, true)) {
+    if (std::exchange(state.logged_hudless, one_to_one) != one_to_one) {
         LOG_INFO(Render_Vulkan,
                  "AMD FSR frame generation: HUD-less input {} ({}x{} frame, game area {}x{})",
                  one_to_one ? "from the scene before the HUD" : "is the frame itself (no 1:1 scene)",

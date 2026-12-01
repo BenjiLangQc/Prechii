@@ -197,6 +197,10 @@ public:
     [[nodiscard]] VkImage TakeOcarinaHudless() noexcept {
         return std::exchange(oot_hudless, VK_NULL_HANDLE);
     }
+    /// TakeOcarinaHudless for a game area that isn't 4K (a window): see
+    /// OcarinaUpscaler::HudlessForWindow.
+    [[nodiscard]] VkImage OcarinaHudlessForWindow(VkImageView frame_view, VkOffset2D offset,
+                                                  VkExtent2D extent);
     void LoadDiskResources(u64 title_id, std::stop_token stop_loading,
                            const VideoCore::DiskResourceLoadCallback& callback) override;
 
