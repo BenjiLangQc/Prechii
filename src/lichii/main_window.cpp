@@ -7310,6 +7310,7 @@ void MainWindow::UpdateFrameGenButton() {
     case VideoCore::FrameGenState::MissingFlyHigh:
         break;
     case VideoCore::FrameGenState::AmdFrameGen:
+    case VideoCore::FrameGenState::AmdFrameGenNoInputs:
         break;
     }
 
@@ -7321,6 +7322,14 @@ void MainWindow::UpdateFrameGenButton() {
         return;
     }
 
+    if (frame_gen_state == VideoCore::FrameGenState::AmdFrameGenNoInputs) {
+        frame_gen_status_text = tr("%1 (idle)").arg(mode);
+        frame_gen_status_action->setToolTip(
+            tr("AMD FSR Frame Generation is generating no frames: it needs Ocarina's depth and "
+               "motion, which only NVIDIA DLSS or FSR in Game upscaling provide. With Off, the "
+               "game's own upscaler gives none. Menus and loading screens pause it too."));
+        return;
+    }
     if (frame_gen_state == VideoCore::FrameGenState::AmdFrameGen) {
         frame_gen_status_text = mode;
         frame_gen_status_action->setToolTip(

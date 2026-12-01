@@ -51,6 +51,7 @@ enum class FrameGenState : u8 {
     NvidiaFrameGen,
     MissingFlyHigh,
     AmdFrameGen, ///< AMD's swapchain presents and generates the frames
+    AmdFrameGenNoInputs, ///< AMD's swapchain presents, but no frame came with Ocarina's inputs
 };
 
 struct FrameGenStatus {

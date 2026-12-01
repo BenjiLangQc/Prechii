@@ -291,7 +291,10 @@ void FrameGen::Process(const Device& device, Frame* frame, VkFormat format,
         } else if (nvidia_frame_gen) {
             SetState(VideoCore::FrameGenState::NvidiaFrameGen, format);
         } else if (amd_frame_gen) {
-            SetState(VideoCore::FrameGenState::AmdFrameGen, format);
+            SetState(AmdFrameGen::Active()->Generating()
+                         ? VideoCore::FrameGenState::AmdFrameGen
+                         : VideoCore::FrameGenState::AmdFrameGenNoInputs,
+                     format);
         }
         if (chain || optical_flow_chain || HasFlyHigh()) {
             scheduler.Finish();
@@ -427,6 +430,12 @@ void FrameGen::SetState(VideoCore::FrameGenState new_state, VkFormat format) {
         LOG_INFO(Render_Vulkan, "Frame generation on: AMD FSR frame generation through AMD's "
                                 "swapchain, presenting {}",
                  string_VkFormat(format));
+        break;
+    case VideoCore::FrameGenState::AmdFrameGenNoInputs:
+        LOG_INFO(Render_Vulkan,
+                 "Frame generation: AMD FSR frame generation generates nothing: no frame came "
+                 "with Ocarina's depth and motion in the last second (Game upscaling Off, a "
+                 "menu or a loading screen)");
         break;
     case VideoCore::FrameGenState::UnsupportedSurface:
         LOG_WARNING(Render_Vulkan,

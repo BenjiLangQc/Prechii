@@ -74,6 +74,9 @@ public:
     /// mutex: AMD's swapchain submits to that queue through it.
     VkResult Present(const VkPresentInfoKHR& present_info);
     void SetHdrMetadata(const VkHdrMetadataEXT& metadata) const;
+    /// A frame came with Ocarina's inputs within the last second (Prepare), so frames are
+    /// generated. Not with Game upscaling Off: the game's own upscaler gives none.
+    [[nodiscard]] bool Generating() const;
     /// Waits for AMD's presents in flight, before the device idles for a recreation.
     void WaitForPresents();
     /// Turns generation on for the frame being made and records AMD's prepare pass with its

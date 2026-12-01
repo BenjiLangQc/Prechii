@@ -379,6 +379,11 @@ AmdFrameGen::~AmdFrameGen() {
     }
 }
 
+bool AmdFrameGen::Generating() const {
+    return impl->last_prepare &&
+           std::chrono::steady_clock::now() - *impl->last_prepare < std::chrono::seconds{1};
+}
+
 bool AmdFrameGen::Wanted() {
     // Only Ocarina hands it depth, motion and the camera (vk_ocarina_camera_motion.cpp)
     return Settings::values.frame_gen.GetValue() &&
