@@ -50,6 +50,8 @@ namespace {
 using Matrix = std::array<f32, 16>;
 
 constexpr VkFormat MOTION_FORMAT = VK_FORMAT_R16G16_SFLOAT;
+/// Updates after which an actor mesh no frame drew is dropped (ActorOverlay::Update)
+constexpr u64 ACTOR_MESH_DROP_UPDATES = 600;
 constexpr std::array BINDINGS{
     VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
                                  VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
@@ -220,10 +222,8 @@ public:
             });
         }
         // Meshes no frame used for a while: this slot's commands that drew them have ended
-        // static: GCC calls a plain constexpr used only in the lambda unused
-        static constexpr u64 DropUpdates = 600;
         std::erase_if(meshes, [this](const auto& entry) {
-            return updates - entry.second.used > DropUpdates;
+            return updates - entry.second.used > ACTOR_MESH_DROP_UPDATES;
         });
         if (draws.empty()) {
             return false;
