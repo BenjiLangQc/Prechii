@@ -50,11 +50,12 @@ struct Frame {
     std::chrono::nanoseconds present_spacing{};
     /// The presents that show this frame's game frame: 1 plus the frames generated for it.
     u32 game_frame_presents{1};
+    /// Where the guest image is in the frame (DLSS and AMD FSR frame generation).
+    VkRect2D guest_rect{};
 #ifdef EGLANTINE_STREAMLINE
-    // DLSS Frame Generation: the guest frame presented and where the guest image is in the frame.
+    // DLSS Frame Generation: the guest frame presented.
     bool frame_gen{};
     Streamline::FrameGenFrame frame_gen_frame{};
-    VkRect2D guest_rect{};
 #endif
 };
 

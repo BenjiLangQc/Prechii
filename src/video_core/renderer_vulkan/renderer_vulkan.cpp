@@ -370,16 +370,18 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
         scheduler.MarkFrameEnd(++trace_frame, mark);
     }
     scheduler.Flush(*frame->render_ready);
-#ifdef EGLANTINE_STREAMLINE
     {
-        const Streamline::FrameGenFrame ended = Streamline::FrameGenEndFrame();
         const Common::Rectangle<u32>& screen = render_window.GetFramebufferLayout().screen;
-        frame->frame_gen = Streamline::FrameGenSession();
-        frame->frame_gen_frame = ended;
         frame->guest_rect = VkRect2D{
             .offset = {static_cast<s32>(screen.left), static_cast<s32>(screen.top)},
             .extent = {screen.GetWidth(), screen.GetHeight()},
         };
+    }
+#ifdef EGLANTINE_STREAMLINE
+    {
+        const Streamline::FrameGenFrame ended = Streamline::FrameGenEndFrame();
+        frame->frame_gen = Streamline::FrameGenSession();
+        frame->frame_gen_frame = ended;
     }
 #endif
 
