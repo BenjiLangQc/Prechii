@@ -540,9 +540,6 @@ private:
     /// PRECHII_ACTOR_TRACE=1: logs the skinned-looking draws of two consecutive frames every
     /// 600 frames (vertex layout, mesh and bone buffer bindings), to extend actor motion past Link
     void TraceOcarinaSkinnedDraw(u64 shader_hash, bool is_indexed, bool is_indirect);
-    /// PRECHII_SWAY_TRACE=1: every 600 frames, the scene draws whose non-camera constant buffers
-    /// change from one frame to the next (wind and time inputs of swaying plants)
-    void TraceOcarinaSwayDraw(const GraphicsPipeline& pipeline, bool is_indexed);
     void ApplyOcarinaActor(const OcarinaActorPose& pose);
     [[nodiscard]] std::unique_ptr<OcarinaDrawFacts> CaptureOcarinaFacts(u32 bone_slots, u64 shader_hash,
                                                                         bool is_indexed,
