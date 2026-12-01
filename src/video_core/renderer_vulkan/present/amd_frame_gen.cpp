@@ -348,6 +348,14 @@ VkResult AmdFrameGen::CreateSwapchain(const VkSwapchainCreateInfoKHR& ci,
     if (!state.CreateFrameGenContext()) {
         return VK_ERROR_INITIALIZATION_FAILED;
     }
+#ifdef EGLANTINE_STREAMLINE
+    if (Settings::values.nvidia_dlss.GetValue()) {
+        // AMD's swapchain calls the driver's present, not Streamline's hooked one
+        LOG_WARNING(Render_Vulkan,
+                    "AMD FSR frame generation with NVIDIA DLSS upscaling: Streamline doesn't see "
+                    "the presents, so it warns that its per-frame bookkeeping doesn't run");
+    }
+#endif
     g_active.store(this, std::memory_order_release);
     return VK_SUCCESS;
 }
@@ -392,6 +400,26 @@ void AmdFrameGen::SetHdrMetadata(const VkHdrMetadataEXT& metadata) const {
 
 void AmdFrameGen::WaitForPresents() {
     impl->WaitForPresents();
+}
+
+void AmdFrameGen::SetGenerationRect(const VkRect2D& guest, VkExtent2D frame_extent,
+                                    VkExtent2D swapchain_extent) {
+    if (guest.extent.width == 0 || guest.extent.height == 0) {
+        return;
+    }
+    const auto scaled = [](s64 value, u32 to, u32 from) {
+        return static_cast<s32>(std::clamp<s64>(value * to / (std::max)(from, 1U), 0, to));
+    };
+    const s32 left = scaled(guest.offset.x, swapchain_extent.width, frame_extent.width);
+    const s32 top = scaled(guest.offset.y, swapchain_extent.height, frame_extent.height);
+    impl->generation_rect = {
+        left,
+        top,
+        (std::min)(scaled(guest.extent.width, swapchain_extent.width, frame_extent.width),
+                   static_cast<s32>(swapchain_extent.width) - left),
+        (std::min)(scaled(guest.extent.height, swapchain_extent.height, frame_extent.height),
+                   static_cast<s32>(swapchain_extent.height) - top),
+    };
 }
 
 } // namespace Vulkan

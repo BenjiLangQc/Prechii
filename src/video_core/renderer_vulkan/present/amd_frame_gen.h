@@ -62,6 +62,9 @@ public:
     void SetHdrMetadata(const VkHdrMetadataEXT& metadata) const;
     /// Waits for AMD's presents in flight, before the device idles for a recreation.
     void WaitForPresents();
+    /// The game's area of the presented image, from its area of the frame (the rest is letterbox).
+    void SetGenerationRect(const VkRect2D& guest, VkExtent2D frame_extent,
+                           VkExtent2D swapchain_extent);
 
 private:
     struct Impl;

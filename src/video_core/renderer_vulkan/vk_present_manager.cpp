@@ -20,6 +20,7 @@
 #ifdef HAS_LSFG
 #include "video_core/renderer_vulkan/present/lsfg_common.h"
 #endif
+#include "video_core/renderer_vulkan/present/amd_frame_gen.h"
 #include "video_core/renderer_vulkan/vk_present_manager.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
@@ -289,7 +290,23 @@ void PresentManager::Present(Frame* frame) {
         // were presented here, so none are in flight.
         StartPresentThread();
     }
-    if (use_present_thread) {
+    if (use_present_thread && AmdFrameGen::Active() != nullptr) {
+        // AMD's frame generation takes each frame's configure, prepare and present in order: the
+        // worker recorded this frame's prepare, and the next frame's waits until it is presented.
+        // AMD's swapchain paces the presents on its own threads.
+        WaitPresent();
+        {
+            VideoCommon::Nx2Profile::Scope scope{VideoCommon::Nx2Profile::Zone::PresentWait};
+            scheduler.WaitWorker();
+        }
+        {
+            std::scoped_lock lock{swapchain_mutex};
+            CopyToSwapchain(frame);
+        }
+        std::scoped_lock lock{free_mutex};
+        free_queue.push_back(frame);
+        free_cv.notify_one();
+    } else if (use_present_thread) {
         scheduler.Record([this, frame](vk::CommandBuffer) {
             std::unique_lock lock{queue_mutex};
             present_queue.push_back(frame);
@@ -837,6 +854,9 @@ void PresentManager::CopyToSwapchainImpl(Frame* frame, bool& submitted) {
         });
     }
 #endif
+    if (AmdFrameGen* const amd = AmdFrameGen::Active()) {
+        amd->SetGenerationRect(frame->guest_rect, {frame->width, frame->height}, extent);
+    }
     PresentRecord record{
         .generation = swapchain.Generation(),
         .id = host_vsync && swapchain.WaitsForDisplay() ? ++last_present_id : 0,
