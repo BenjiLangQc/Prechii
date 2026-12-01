@@ -31,6 +31,11 @@ inline std::atomic<bool> g_nx2_ampere{false};
 // measured interval alone, including when only the 240 fps fallback cap is active.
 inline std::atomic<u64> g_nx2_guest_frame_interval_ns{0};
 
+// Frames the display gets per game present, generated ones included, while frame generation
+// runs. nx2:vi2 holds the game to the display's refresh rate divided by this, so the output
+// stays within it.
+inline std::atomic<u32> g_nx2_shown_per_present{1};
+
 // GPU VA that nx2:gpu GetVaRange and GetUserPartition report to NVN. The in-process
 // allocator hands out addresses in [Nx2GpuVaStart, Nx2GpuVaEnd). NvRm's AllocAsEx range
 // can be smaller; the GMMU page tables still have to cover this one.

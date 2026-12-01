@@ -10,8 +10,10 @@
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
+#include "common/scope_exit.h"
 #include "common/settings.h"
 #include "video_core/frame_gen_choice.h"
+#include "video_core/nx2.h"
 #ifdef HAS_FLYHIGH
 #include "video_core/frame_gen/flyhigh_model.h"
 #endif
@@ -35,6 +37,27 @@ constexpr size_t COLOR_CHANNELS = 4;
 constexpr u64 LSFG_REQUIRED_FRAMES = 2;
 constexpr u32 LSFG_RECURRENCE_FRAMES = 2;
 constexpr auto ACTIVITY_LOG_INTERVAL = std::chrono::seconds(10);
+
+/// Frames the display gets per game present in this state.
+[[nodiscard]] u32 ShownPerPresent(VideoCore::FrameGenState state) {
+    switch (state) {
+    case VideoCore::FrameGenState::AmdFrameGen:
+        return 2;
+    case VideoCore::FrameGenState::NvidiaFrameGen:
+#ifdef EGLANTINE_STREAMLINE
+        return Streamline::FrameGenActive() ? Streamline::FrameGenGenerated() + 1 : 1;
+#else
+        return 1;
+#endif
+    case VideoCore::FrameGenState::Running:
+        // A target rate already plans its generations against the game's rate
+        return Settings::values.frame_gen_target_rate.GetValue() == 0
+                   ? Settings::FrameGenMultiplier()
+                   : 1;
+    default:
+        return 1;
+    }
+}
 
 [[nodiscard]] std::string ModeText(Settings::FrameGenType active) {
     const char* type = active == Settings::FrameGenType::OpticalFlow ? "optical flow"
@@ -261,6 +284,10 @@ FrameGen::~FrameGen() = default;
 void FrameGen::Process(const Device& device, Frame* frame, VkFormat format,
                        VkExtent2D guest_extent) {
     generated = false;
+    SCOPE_EXIT {
+        Tegra::g_nx2_shown_per_present.store(ShownPerPresent(state.load(std::memory_order_relaxed)),
+                                             std::memory_order_relaxed);
+    };
 
     const Settings::FrameGenType chosen = Settings::values.frame_gen_type.GetValue();
     Settings::FrameGenType type =

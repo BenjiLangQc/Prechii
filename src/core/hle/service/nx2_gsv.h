@@ -72,6 +72,7 @@
 #include "video_core/host_vsync.h"
 #include "video_core/host1x/host1x.h"
 #include "video_core/host1x/nx2_video_decoder.h"
+#include "video_core/host_display.h"
 #include "video_core/nx2.h"
 #include "video_core/textures/decoders.h"
 #include "core/hle/service/hle_ipc.h"
@@ -2653,8 +2654,16 @@ private:
             const char* value = std::getenv("EDEN_NX2_FPS_LIMIT");
             return value ? static_cast<u32>(std::strtoul(value, nullptr, 10)) : 0U;
         }();
-        const u32 fps_limit =
+        u32 fps_limit =
             forced_fps_limit != 0 ? forced_fps_limit : Settings::values.fps_limit.GetValue();
+        // Frame generation shows more than one frame per present: hold the game to its share of
+        // the display's refresh rate so the output doesn't go over it
+        if (const u32 shown = Tegra::g_nx2_shown_per_present.load(std::memory_order_relaxed);
+            shown > 1) {
+            const u32 display = Tegra::g_nx2_display_refresh_hz.load(std::memory_order_relaxed);
+            const u32 cap = (std::max)((display != 0 ? display : Nx2VsyncRateHz()) / shown, 1U);
+            fps_limit = fps_limit == 0 ? cap : (std::min)(fps_limit, cap);
+        }
         // The display starts this session's frames (HostVsync) only for a game whose frame rate
         // is unlocked, no faster than the FPS limit. A locked game counts vsync events to time
         // itself, so it keeps the timer's fixed rate.

@@ -61,6 +61,7 @@
 #include "input_common/main.h"
 #include "qt_common/qt_common.h"
 #include "video_core/gpu.h"
+#include "video_core/host_display.h"
 #include "video_core/renderer_base.h"
 #include "lichii/bootmanager.h"
 #include "lichii/brand.h"
@@ -190,6 +191,11 @@ bool GRenderWindow::IsShown() const {
 void GRenderWindow::OnFramebufferSizeChanged() {
     const auto framebuffer_size = size() * windowPixelRatio();
     UpdateCurrentFramebufferLayout(framebuffer_size.width(), framebuffer_size.height());
+    // Frame generation keeps its output within this display's refresh rate
+    if (const QScreen* const current = screen()) {
+        Tegra::g_nx2_display_refresh_hz.store(
+            static_cast<u32>(std::lround(current->refreshRate())), std::memory_order_relaxed);
+    }
 }
 
 void GRenderWindow::BackupGeometry() {
@@ -950,6 +956,7 @@ void GRenderWindow::showEvent(QShowEvent* event) {
     // The top-level window's handle is not initialized until it is shown, so we connect it here.
     connect(window()->windowHandle(), &QWindow::screenChanged, this,
             &GRenderWindow::OnFramebufferSizeChanged, Qt::UniqueConnection);
+    OnFramebufferSizeChanged();
 }
 
 bool GRenderWindow::eventFilter(QObject* object, QEvent* event) {
