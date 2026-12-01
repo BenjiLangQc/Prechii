@@ -18,15 +18,15 @@
 
 #include "api/include/vk/ffx_api_vk.h"
 // AMD's header wraps its deprecated structs in "#pragma FFX_PRAGMA_WARNING_PUSH", which clang
-// doesn't expand
-#ifdef __clang__
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wunknown-pragmas"
+// and GCC don't expand
+#if defined(__clang__) || defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunknown-pragmas"
 #endif
 #include "framegeneration/include/ffx_framegeneration.h"
 #include "framegeneration/include/vk/ffx_api_framegeneration_vk.h"
-#ifdef __clang__
-#pragma clang diagnostic pop
+#if defined(__clang__) || defined(__GNUC__)
+#pragma GCC diagnostic pop
 #endif
 
 namespace Vulkan {

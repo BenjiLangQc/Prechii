@@ -220,7 +220,8 @@ public:
             });
         }
         // Meshes no frame used for a while: this slot's commands that drew them have ended
-        constexpr u64 DropUpdates = 600;
+        // static: GCC calls a plain constexpr used only in the lambda unused
+        static constexpr u64 DropUpdates = 600;
         std::erase_if(meshes, [this](const auto& entry) {
             return updates - entry.second.used > DropUpdates;
         });
