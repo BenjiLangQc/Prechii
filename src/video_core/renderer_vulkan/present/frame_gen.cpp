@@ -15,6 +15,7 @@
 #ifdef HAS_FLYHIGH
 #include "video_core/frame_gen/flyhigh_model.h"
 #endif
+#include "video_core/renderer_vulkan/present/amd_frame_gen.h"
 #include "video_core/renderer_vulkan/present/frame_gen.h"
 #include "video_core/renderer_vulkan/present/util.h"
 #include "video_core/renderer_vulkan/vk_present_manager.h"
@@ -280,11 +281,17 @@ void FrameGen::Process(const Device& device, Frame* frame, VkFormat format,
     const bool use_flyhigh = type == Settings::FrameGenType::FlyHigh;
 
     const bool nvidia_frame_gen = type == Settings::FrameGenType::NvidiaDlssG;
-    if (unavailable || !Settings::values.frame_gen.GetValue() || nvidia_frame_gen) {
+    // AMD's swapchain generates the frames itself
+    const bool amd_frame_gen =
+        chosen == Settings::FrameGenType::AmdFsr && AmdFrameGen::Active() != nullptr;
+    if (unavailable || !Settings::values.frame_gen.GetValue() || nvidia_frame_gen ||
+        amd_frame_gen) {
         if (!Settings::values.frame_gen.GetValue()) {
             SetState(VideoCore::FrameGenState::Pending, format);
         } else if (nvidia_frame_gen) {
             SetState(VideoCore::FrameGenState::NvidiaFrameGen, format);
+        } else if (amd_frame_gen) {
+            SetState(VideoCore::FrameGenState::AmdFrameGen, format);
         }
         if (chain || optical_flow_chain || HasFlyHigh()) {
             scheduler.Finish();
@@ -399,8 +406,8 @@ void FrameGen::SetState(VideoCore::FrameGenState new_state, VkFormat format) {
         }
         if (Settings::values.frame_gen_type.GetValue() == Settings::FrameGenType::AmdFsr) {
             LOG_INFO(Render_Vulkan,
-                     "Frame generation: AMD FSR frame generation doesn't present yet, using {}, "
-                     "presenting {}",
+                     "Frame generation: AMD FSR frame generation unavailable (the log above "
+                     "says why), using {}, presenting {}",
                      ModeText(Settings::FrameGenType::OpticalFlow), string_VkFormat(format));
             break;
         }
@@ -416,6 +423,11 @@ void FrameGen::SetState(VideoCore::FrameGenState new_state, VkFormat format) {
                  string_VkFormat(format));
         break;
 #endif
+    case VideoCore::FrameGenState::AmdFrameGen:
+        LOG_INFO(Render_Vulkan, "Frame generation on: AMD FSR frame generation through AMD's "
+                                "swapchain, presenting {}",
+                 string_VkFormat(format));
+        break;
     case VideoCore::FrameGenState::UnsupportedSurface:
         LOG_WARNING(Render_Vulkan,
                     "Frame generation is on but not running: the GPU can't write {} from a compute "

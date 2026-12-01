@@ -50,6 +50,7 @@ enum class FrameGenState : u8 {
     MissingLosslessDll,
     NvidiaFrameGen,
     MissingFlyHigh,
+    AmdFrameGen, ///< AMD's swapchain presents and generates the frames
 };
 
 struct FrameGenStatus {

@@ -312,6 +312,8 @@ add_library(video_core STATIC
     renderer_vulkan/vk_stream_ring.h
     renderer_vulkan/vk_state_tracker.cpp
     renderer_vulkan/vk_state_tracker.h
+    renderer_vulkan/present/amd_frame_gen.cpp
+    renderer_vulkan/present/amd_frame_gen.h
     renderer_vulkan/vk_swapchain.cpp
     renderer_vulkan/vk_swapchain.h
     renderer_vulkan/vk_wait_stall.h
@@ -327,6 +329,7 @@ add_library(video_core STATIC
     vulkan_common/vulkan_address_map.h
     vulkan_common/vulkan_debug_callback.cpp
     vulkan_common/vulkan_debug_callback.h
+    vulkan_common/frame_gen_queues.h
     vulkan_common/vulkan_device.cpp
     vulkan_common/vulkan_device.h
     vulkan_common/vulkan_instance.cpp
@@ -441,8 +444,6 @@ if (ENABLE_LSFG)
         frame_gen/lossless_dll.h
         frame_gen/lsfg_translate.cpp
         frame_gen/lsfg_translate.h
-        renderer_vulkan/present/amd_frame_gen.cpp
-        renderer_vulkan/present/amd_frame_gen.h
         renderer_vulkan/present/frame_gen.cpp
         renderer_vulkan/present/frame_gen.h
         renderer_vulkan/present/optical_flow_frame_gen.cpp

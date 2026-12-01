@@ -8,15 +8,23 @@
 
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <string>
+#include <vector>
+
+#include <vulkan/vulkan_core.h>
 
 #include "common/common_types.h"
 
 namespace Vulkan {
 
 class Device;
+class Scheduler;
 
+/// AMD's swapchain replaces vkCreateSwapchainKHR, vkGetSwapchainImagesKHR,
+/// vkAcquireNextImageKHR, vkQueuePresentKHR and vkSetHdrMetadataEXT, and generates frames inside
+/// its present. Created by the Swapchain, which routes those calls here while it lives.
 class AmdFrameGen {
 public:
     struct Provider {
@@ -34,6 +42,31 @@ public:
     /// The newest frame generation and swapchain AMD's runtime offers for this device, after
     /// logging every version it offers. None without the runtime files or an offer.
     [[nodiscard]] static std::optional<Providers> FindProviders(const Device& device);
+
+    /// The instance whose swapchain presents, if any.
+    [[nodiscard]] static AmdFrameGen* Active();
+
+    /// Null (logged) without the runtime, an offer or the device's frame generation queues.
+    [[nodiscard]] static std::unique_ptr<AmdFrameGen> Create(const Device& device,
+                                                             Scheduler& scheduler);
+
+    ~AmdFrameGen();
+
+    /// Creates AMD's swapchain, or recreates it in place (resize, present mode).
+    VkResult CreateSwapchain(const VkSwapchainCreateInfoKHR& ci, VkSwapchainKHR& swapchain);
+    [[nodiscard]] std::vector<VkImage> GetImages() const;
+    VkResult AcquireNextImage(u64 timeout, VkSemaphore semaphore, u32* image_index) const;
+    /// Presents on the game (graphics) queue. The caller must not hold the scheduler's submit
+    /// mutex: AMD's swapchain submits to that queue through it.
+    VkResult Present(const VkPresentInfoKHR& present_info);
+    void SetHdrMetadata(const VkHdrMetadataEXT& metadata) const;
+    /// Waits for AMD's presents in flight, before the device idles for a recreation.
+    void WaitForPresents();
+
+private:
+    struct Impl;
+    explicit AmdFrameGen(std::unique_ptr<Impl> impl);
+    std::unique_ptr<Impl> impl;
 };
 
 } // namespace Vulkan

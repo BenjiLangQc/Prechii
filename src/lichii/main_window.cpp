@@ -7300,6 +7300,8 @@ void MainWindow::UpdateFrameGenButton() {
         break;
     case VideoCore::FrameGenState::MissingFlyHigh:
         break;
+    case VideoCore::FrameGenState::AmdFrameGen:
+        break;
     }
 
     if (!unavailable.isEmpty()) {

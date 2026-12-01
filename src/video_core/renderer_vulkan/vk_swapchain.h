@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -27,6 +28,8 @@ struct FramebufferLayout;
 }
 
 namespace Vulkan {
+
+class AmdFrameGen;
 
 class Device;
 class Scheduler;
@@ -129,12 +132,12 @@ public:
 
     /// Returns true when the swapchain needs to be recreated.
     bool NeedsRecreation() const {
-        return !swapchain || IsSubOptimal() || NeedsPresentModeUpdate() ||
+        return !HasSwapchain() || IsSubOptimal() || NeedsPresentModeUpdate() ||
                (present_ids_requested && !present_ids && !present_ids_refused);
     }
 
     bool IsCreated() const {
-        return static_cast<bool>(swapchain);
+        return HasSwapchain();
     }
 
     /// Returns true when the swapchain is outdated.
@@ -229,6 +232,12 @@ public:
     }
 
 private:
+    bool HasSwapchain() const {
+        return static_cast<bool>(swapchain) || amd_swapchain != VK_NULL_HANDLE;
+    }
+    /// AMD FSR frame generation is chosen and its swapchain can present this surface format.
+    bool WantsAmdFrameGen() const;
+
     void CreateSwapchain(const VkSurfaceCapabilitiesKHR& capabilities);
     void CreateSemaphores();
     void CreateImageViews();
@@ -254,6 +263,11 @@ private:
     Scheduler& scheduler;
 
     vk::SwapchainKHR swapchain;
+    /// AMD FSR frame generation's swapchain, in place of `swapchain` while it lives. It is
+    /// recreated in place, so it outlives Destroy.
+    std::unique_ptr<AmdFrameGen> amd_frame_gen;
+    VkSwapchainKHR amd_swapchain{};
+    bool amd_frame_gen_failed{}; ///< Not tried again this session
 
     std::size_t image_count{};
     std::vector<VkImage> images;

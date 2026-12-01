@@ -22,6 +22,7 @@
 #include "common/settings.h"
 #include "common/settings_enums.h"
 #include "common/thread.h"
+#include "video_core/renderer_vulkan/present/amd_frame_gen.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
 #include "video_core/vulkan_common/vk_enum_string_helper.h"
@@ -232,6 +233,10 @@ Swapchain::Swapchain(
 
 Swapchain::~Swapchain() {
     Common::DisplayHdrMonitor::Instance().SetPresentingHdr(false);
+    if (amd_frame_gen) {
+        amd_frame_gen->WaitForPresents();
+        amd_frame_gen.reset();
+    }
 }
 
 bool Swapchain::Create(
@@ -258,7 +263,11 @@ bool Swapchain::Create(
 
     // Submitted work may still wait on the old acquire/present semaphores; destroying them under
     // it loses the device on MoltenVK (window moved to a display with a different scale).
-    if (swapchain) {
+    if (amd_frame_gen) {
+        // AMD's present threads may still submit to the game queue
+        amd_frame_gen->WaitForPresents();
+    }
+    if (HasSwapchain()) {
         const WaitScope waiting{*this, "device idle before recreating the swapchain", 0,
                                 scheduler.CurrentTick()};
         std::scoped_lock lock{scheduler.submit_mutex};
@@ -296,6 +305,10 @@ bool Swapchain::AcquireNextImage(bool may_flush, u32 game_frame_presents) {
     const auto began = std::chrono::steady_clock::now();
     const VkResult result = [this] {
         const auto use_lock = LockForUse();
+        if (amd_frame_gen) {
+            return amd_frame_gen->AcquireNextImage(ACQUIRE_TIMEOUT_NS,
+                                                   *present_semaphores[frame_index], &image_index);
+        }
         return device.GetLogical().AcquireNextImageKHR(*swapchain, ACQUIRE_TIMEOUT_NS,
                                                        *present_semaphores[frame_index],
                                                        VK_NULL_HANDLE, &image_index);
@@ -382,16 +395,22 @@ bool Swapchain::Present(VkSemaphore render_semaphore, u64 present_id) {
         .waitSemaphoreCount = render_semaphore ? 1U : 0U,
         .pWaitSemaphores = &render_semaphore,
         .swapchainCount = 1,
-        .pSwapchains = swapchain.address(),
+        .pSwapchains = amd_frame_gen ? &amd_swapchain : swapchain.address(),
         .pImageIndices = &image_index,
         .pResults = nullptr,
     };
     const WaitScope waiting{*this, "vkQueuePresentKHR", image_index, scheduler.CurrentTick()};
     const auto use_lock = LockForUse();
-    std::scoped_lock lock{scheduler.submit_mutex};
     bool accepted = false;
     const auto began = std::chrono::steady_clock::now();
-    const VkResult result = present_queue.Present(present_info);
+    const VkResult result = [&] {
+        if (amd_frame_gen) {
+            // AMD's swapchain takes the submit mutex itself when it submits to the game queue
+            return amd_frame_gen->Present(present_info);
+        }
+        std::scoped_lock lock{scheduler.submit_mutex};
+        return present_queue.Present(present_info);
+    }();
     switch (ClassifyPresent(result)) {
     case PresentResult::Shown:
         if (result == VK_SUBOPTIMAL_KHR) {
@@ -458,7 +477,7 @@ void Swapchain::WatchWaits(std::stop_token token) {
 }
 
 bool Swapchain::SurfaceExtentChanged() const {
-    if (!swapchain) {
+    if (!HasSwapchain()) {
         return false;
     }
     const auto capabilities = device.GetPhysical().GetSurfaceCapabilitiesKHR(VkSurfaceKHR(surface));
@@ -481,7 +500,8 @@ void Swapchain::ReportRecovery(VkResult result, std::string_view what,
 VkResult Swapchain::WaitForPresent(u64 wanted_generation, u64 present_id, u64 timeout_ns) {
     std::unique_lock lock{use_mutex};
     use_cv.wait(lock, [this] { return use_requests.load(std::memory_order_acquire) == 0; });
-    if (!swapchain || generation.load(std::memory_order_relaxed) != wanted_generation) {
+    if (!swapchain || amd_frame_gen ||
+        generation.load(std::memory_order_relaxed) != wanted_generation) {
         return VK_ERROR_OUT_OF_DATE_KHR;
     }
     if (!present_ids || present_wait_stalled) {
@@ -536,8 +556,9 @@ void Swapchain::CreateSwapchain(const VkSurfaceCapabilitiesKHR& capabilities) {
         ChooseSwapPresentMode(has_imm, has_mailbox, has_fifo_relaxed, surface_format.format);
     // Present ids only when asked for (RequestPresentIds), and not with DLSS-G loaded: Streamline
     // makes the swapchain and paces its presents itself.
+    const bool with_amd = WantsAmdFrameGen();
     const bool with_ids = present_ids_requested && !FrameGenLoaded() &&
-                          !FrameGenPresents(surface_format.format);
+                          !FrameGenPresents(surface_format.format) && !with_amd;
     present_ids2 = with_ids && !present_ids2_failed && SurfaceSupportsPresentWait2();
     present_ids = present_ids2 || (with_ids && device.IsKhrPresentWaitEnabled());
     present_ids_refused = present_ids_requested && !present_ids;
@@ -638,9 +659,45 @@ void Swapchain::CreateSwapchain(const VkSurfaceCapabilitiesKHR& capabilities) {
             swapchain = device.GetLogical().CreateSwapchainKHR(swapchain_ci);
         }
     };
+    if (!with_amd && amd_frame_gen) {
+        amd_frame_gen->WaitForPresents();
+        amd_frame_gen.reset();
+        amd_swapchain = VK_NULL_HANDLE;
+    }
+    if (with_amd && !amd_frame_gen) {
+        amd_frame_gen = AmdFrameGen::Create(device, scheduler);
+        amd_frame_gen_failed = !amd_frame_gen;
+    }
     // Request the size again to reduce the possibility of a TOCTOU race condition.
     const auto updated_capabilities = physical_device.GetSurfaceCapabilitiesKHR(VkSurfaceKHR(surface));
     swapchain_ci.imageExtent = ChooseSwapExtent(updated_capabilities, width, height);
+    if (amd_frame_gen) {
+        // AMD's swapchain copies the images it generates from; it takes no present ids, mutable
+        // formats or extension structs
+        VkSwapchainCreateInfoKHR amd_ci = swapchain_ci;
+        amd_ci.pNext = nullptr;
+        amd_ci.flags = 0;
+        amd_ci.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        const VkResult result = amd_frame_gen->CreateSwapchain(amd_ci, amd_swapchain);
+        if (result == VK_SUCCESS) {
+            extent = swapchain_ci.imageExtent;
+            images = amd_frame_gen->GetImages();
+            image_count = static_cast<u32>(images.size());
+            image_view_format = surface_format.colorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
+                                    ? surface_format.format
+                                    : VK_FORMAT_B8G8R8A8_UNORM;
+            return;
+        }
+        if (result == VK_ERROR_SURFACE_LOST_KHR || result == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR) {
+            throw vk::Exception(result);
+        }
+        LOG_ERROR(Render_Vulkan,
+                  "AMD FSR frame generation: AMD's swapchain failed ({}), presenting without it",
+                  string_VkResult(result));
+        amd_frame_gen.reset();
+        amd_swapchain = VK_NULL_HANDLE;
+        amd_frame_gen_failed = true;
+    }
     // Don't add code within this and the swapchain creation.
     try {
         create();
@@ -700,6 +757,13 @@ void Swapchain::SetHdrMetadata(u16 peak_luminance, u16 reference_white) const {
         surface_format.colorSpace != VK_COLOR_SPACE_HDR10_ST2084_EXT) {
         return;
     }
+    const auto set = [this](const VkHdrMetadataEXT& metadata) {
+        if (amd_frame_gen) {
+            amd_frame_gen->SetHdrMetadata(metadata);
+        } else {
+            device.GetLogical().SetHdrMetadataEXT(*swapchain, metadata);
+        }
+    };
     // The game tone maps to the peak it was told about, so that is the brightest the stream
     // gets. Mastering primaries are BT.2020 with a D65 white (the colour space's own); the frame
     // average is not known.
@@ -715,7 +779,7 @@ void Swapchain::SetHdrMetadata(u16 peak_luminance, u16 reference_white) const {
         .maxContentLightLevel = static_cast<float>(peak_luminance),
         .maxFrameAverageLightLevel = 0.0f,
     };
-    device.GetLogical().SetHdrMetadataEXT(*swapchain, metadata);
+    set(metadata);
     LOG_INFO(Render_Vulkan, "HDR10 metadata: peak {} nits (reference white {} nits)",
              peak_luminance, reference_white);
 }
@@ -746,7 +810,15 @@ bool Swapchain::SurfaceSupportsPresentWait2() const {
 bool Swapchain::NeedsPresentModeUpdate() const {
     const auto requested_mode =
         ChooseSwapPresentMode(has_imm, has_mailbox, has_fifo_relaxed, surface_format.format);
-    return present_mode != requested_mode;
+    // Turning AMD FSR frame generation on or off swaps the swapchain
+    return present_mode != requested_mode ||
+           static_cast<bool>(amd_frame_gen) != WantsAmdFrameGen();
+}
+
+bool Swapchain::WantsAmdFrameGen() const {
+    // AMD's backbuffer formats have no scRGB
+    return AmdFrameGen::Wanted() && !amd_frame_gen_failed &&
+           surface_format.colorSpace != VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
 }
 
 } // namespace Vulkan

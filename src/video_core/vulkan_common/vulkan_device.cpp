@@ -31,6 +31,7 @@
 #include "common/settings.h"
 #include "common/settings_enums.h"
 #include "video_core/nx2_stutter_trace.h"
+#include "video_core/vulkan_common/frame_gen_queues.h"
 #include "video_core/vulkan_common/nsight_aftermath_tracker.h"
 #include "video_core/vulkan_common/vma.h"
 #include "video_core/vulkan_common/vulkan_address_map.h"
@@ -992,10 +993,74 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
         }
     }
 #endif
+    // AMD FSR frame generation's swapchain takes its own present, async compute and image acquire
+    // queues (present/amd_frame_gen.cpp), after the renderer's and Streamline's
+    const auto queue_families = physical.GetQueueFamilyProperties();
+    std::vector<std::vector<float>> frame_gen_priorities(queue_families.size());
+    std::optional<FrameGenQueuePlan> frame_gen_plan;
+    if (surface && Settings::values.frame_gen.GetValue() &&
+        Settings::values.frame_gen_type.GetValue() == Settings::FrameGenType::AmdFsr) {
+        std::vector<QueueFamilyTraits> traits;
+        std::vector<u32> taken(queue_families.size(), 0);
+        for (u32 family = 0; family < queue_families.size(); ++family) {
+            traits.push_back({queue_families[family].queueFlags, queue_families[family].queueCount,
+                              physical.GetSurfaceSupportKHR(family, surface)});
+        }
+        for (const auto& ci : queue_cis) {
+            taken[ci.queueFamilyIndex] = ci.queueCount;
+        }
+        frame_gen_plan = PlanFrameGenQueues(traits, taken);
+        if (!frame_gen_plan) {
+            LOG_WARNING(Render_Vulkan, "AMD FSR frame generation: the device has no free queues "
+                                       "for AMD's swapchain");
+        } else {
+            for (u32 family = 0; family < queue_families.size(); ++family) {
+                const u32 count = frame_gen_plan->counts[family];
+                if (count == taken[family]) {
+                    continue;
+                }
+                auto ci = std::ranges::find(queue_cis, family,
+                                            &VkDeviceQueueCreateInfo::queueFamilyIndex);
+                auto& priorities = frame_gen_priorities[family];
+                if (ci != queue_cis.end()) {
+                    priorities.assign(ci->pQueuePriorities,
+                                      ci->pQueuePriorities + ci->queueCount);
+                } else {
+                    ci = queue_cis.insert(queue_cis.end(),
+                                          VkDeviceQueueCreateInfo{
+                                              .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+                                              .pNext = nullptr,
+                                              .flags = 0,
+                                              .queueFamilyIndex = family,
+                                              .queueCount = 0,
+                                              .pQueuePriorities = nullptr,
+                                          });
+                }
+                priorities.resize(count, 1.0f);
+                ci->queueCount = count;
+                ci->pQueuePriorities = priorities.data();
+            }
+        }
+    }
     logical = vk::Device::Create(physical, queue_cis, ExtensionListForVulkan(loaded_extensions), first_next, dld);
 
     graphics_queue = logical.GetQueue(graphics_family);
     present_queue = logical.GetQueue(present_family);
+    if (frame_gen_plan) {
+        const auto get = [&](QueueSlot slot) {
+            return FrameGenQueue{logical.GetQueue(slot.family, slot.index), slot.family};
+        };
+        frame_gen_present_queue = get(frame_gen_plan->present);
+        frame_gen_compute_queue = get(frame_gen_plan->async_compute);
+        frame_gen_acquire_queue = get(frame_gen_plan->image_acquire);
+        has_frame_gen_queues = true;
+        LOG_INFO(Render_Vulkan,
+                 "AMD FSR frame generation queues: present {}.{}, async compute {}.{}, image "
+                 "acquire {}.{} (family.index)",
+                 frame_gen_plan->present.family, frame_gen_plan->present.index,
+                 frame_gen_plan->async_compute.family, frame_gen_plan->async_compute.index,
+                 frame_gen_plan->image_acquire.family, frame_gen_plan->image_acquire.index);
+    }
 
 #ifdef EGLANTINE_STREAMLINE
     if (streamline_extensions) {

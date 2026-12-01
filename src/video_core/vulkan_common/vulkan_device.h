@@ -339,6 +339,26 @@ public:
         return present_queue;
     }
 
+    /// A queue AMD FSR frame generation's swapchain takes besides the graphics queue.
+    struct FrameGenQueue {
+        vk::Queue queue;
+        u32 family{};
+    };
+
+    /// The device created AMD FSR frame generation's queues (with the setting chosen at boot).
+    bool HasFrameGenQueues() const {
+        return has_frame_gen_queues;
+    }
+    const FrameGenQueue& GetFrameGenPresentQueue() const {
+        return frame_gen_present_queue;
+    }
+    const FrameGenQueue& GetFrameGenComputeQueue() const {
+        return frame_gen_compute_queue;
+    }
+    const FrameGenQueue& GetFrameGenAcquireQueue() const {
+        return frame_gen_acquire_queue;
+    }
+
     /// Returns main graphics queue family index.
     u32 GetGraphicsFamily() const {
         return graphics_family;
@@ -1440,6 +1460,10 @@ private:
     vk::Device logical;          ///< Logical device.
     vk::Queue graphics_queue;    ///< Main graphics queue.
     vk::Queue present_queue;     ///< Main present queue.
+    FrameGenQueue frame_gen_present_queue;
+    FrameGenQueue frame_gen_compute_queue;
+    FrameGenQueue frame_gen_acquire_queue;
+    bool has_frame_gen_queues{};
     vk::PipelineCache static_pipeline_cache;
     bool owns_static_pipeline_cache{};
     u32 instance_version{};      ///< Vulkan instance version.
