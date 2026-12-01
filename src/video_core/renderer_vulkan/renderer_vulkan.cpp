@@ -30,6 +30,7 @@
 #ifdef HAS_RESHADE
 #include "video_core/post_processing/fx_chain.h"
 #endif
+#include "video_core/renderer_vulkan/present/amd_frame_gen.h"
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
 #include "video_core/renderer_vulkan/vk_blit_screen.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
@@ -224,6 +225,9 @@ try
     , frame_gen(memory_allocator, scheduler)
 #endif
 {
+    if (AmdFrameGen::Wanted()) {
+        void(AmdFrameGen::FindProviders(device));
+    }
 
     if (Settings::values.renderer_force_max_clock.GetValue() && device.ShouldBoostClocks()) {
         turbo_mode.emplace(instance, dld);

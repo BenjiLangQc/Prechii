@@ -23,8 +23,15 @@ namespace Vulkan::FfxRuntime {
 struct Api {
     PfnFfxCreateContext create_context{};
     PfnFfxDestroyContext destroy_context{};
+    PfnFfxConfigure configure{};
     PfnFfxQuery query{};
     PfnFfxDispatch dispatch{};
+};
+
+/// The AMD effect a caller needs next to the loader.
+enum class Effect {
+    Upscaler,        ///< FSR 4 (FILES[1])
+    FrameGeneration, ///< FSR frame generation and its swapchain (FRAME_GENERATION_FILE)
 };
 
 /// On Windows, loads AMD's runtime after checking every file, or null when a file is missing,
@@ -32,6 +39,6 @@ struct Api {
 /// checked again this session. On Linux, loads the fsr4-vk port (PortLibrary), or null when it
 /// isn't there or doesn't load; null on other systems. The runtime stays loaded while a returned
 /// pointer lives.
-[[nodiscard]] std::shared_ptr<const Api> Acquire();
+[[nodiscard]] std::shared_ptr<const Api> Acquire(Effect effect = Effect::Upscaler);
 
 } // namespace Vulkan::FfxRuntime

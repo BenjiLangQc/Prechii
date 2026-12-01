@@ -441,6 +441,8 @@ if (ENABLE_LSFG)
         frame_gen/lossless_dll.h
         frame_gen/lsfg_translate.cpp
         frame_gen/lsfg_translate.h
+        renderer_vulkan/present/amd_frame_gen.cpp
+        renderer_vulkan/present/amd_frame_gen.h
         renderer_vulkan/present/frame_gen.cpp
         renderer_vulkan/present/frame_gen.h
         renderer_vulkan/present/optical_flow_frame_gen.cpp
@@ -648,7 +650,8 @@ target_link_options(video_core PRIVATE ${FFmpeg_LDFLAGS})
 
 add_dependencies(video_core host_shaders)
 target_include_directories(video_core PRIVATE ${HOST_SHADERS_INCLUDE})
-# AMD's FFX API headers (MIT), for calling AMD's FSR 4 runtime (vk_fsr4_upscaler.cpp).
+# AMD's FFX API headers (MIT), for calling AMD's FSR 4 runtime (vk_fsr4_upscaler.cpp) and its
+# frame generation (present/amd_frame_gen.cpp).
 target_include_directories(video_core PRIVATE ${CMAKE_SOURCE_DIR}/externals/ffx-api)
 if (WIN32)
     # Checks AMD's downloaded FSR 4 runtime (vulkan_common/ffx_runtime.cpp).

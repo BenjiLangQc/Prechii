@@ -262,9 +262,10 @@ void FrameGen::Process(const Device& device, Frame* frame, VkFormat format,
     generated = false;
 
     const Settings::FrameGenType chosen = Settings::values.frame_gen_type.GetValue();
-    Settings::FrameGenType type = chosen == Settings::FrameGenType::NvidiaDlssG
-                                      ? VideoCore::ActiveFrameGenType(chosen, DlssgBlocked())
-                                      : chosen;
+    Settings::FrameGenType type =
+        chosen == Settings::FrameGenType::NvidiaDlssG || chosen == Settings::FrameGenType::AmdFsr
+            ? VideoCore::ActiveFrameGenType(chosen, DlssgBlocked())
+            : chosen;
     // Like DLSS-G, FlyHigh gives way to Optical Flow while it can't run here.
     const bool flyhigh_blocked = Settings::values.frame_gen.GetValue() &&
                                  type == Settings::FrameGenType::FlyHigh &&
@@ -393,6 +394,13 @@ void FrameGen::SetState(VideoCore::FrameGenState new_state, VkFormat format) {
             LOG_INFO(Render_Vulkan,
                      "Frame generation: NVIDIA DLSS-G unavailable ({}), using {}, presenting {}",
                      DlssgBlockedText(DlssgBlocked()),
+                     ModeText(Settings::FrameGenType::OpticalFlow), string_VkFormat(format));
+            break;
+        }
+        if (Settings::values.frame_gen_type.GetValue() == Settings::FrameGenType::AmdFsr) {
+            LOG_INFO(Render_Vulkan,
+                     "Frame generation: AMD FSR frame generation doesn't present yet, using {}, "
+                     "presenting {}",
                      ModeText(Settings::FrameGenType::OpticalFlow), string_VkFormat(format));
             break;
         }

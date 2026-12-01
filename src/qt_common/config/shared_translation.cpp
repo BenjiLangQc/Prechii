@@ -728,6 +728,7 @@ std::unique_ptr<ComboboxTranslationMap> ComboboxEnumeration(QObject* parent) {
              PAIR(FrameGenType, OpticalFlow, tr("Lichii Optical Flow Frame Generation")),
              PAIR(FrameGenType, NvidiaDlssG, tr("NVIDIA DLSS Frame Generation")),
              PAIR(FrameGenType, FlyHigh, tr("FlyHigh")),
+             PAIR(FrameGenType, AmdFsr, tr("AMD FSR Frame Generation")),
          }});
     translations->insert({Settings::EnumMetadata<Settings::ScalingFilter>::Index(),
                           {

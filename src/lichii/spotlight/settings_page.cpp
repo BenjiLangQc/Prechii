@@ -2894,6 +2894,9 @@ QWidget* SettingsPage::BindFrameGeneration(QWidget* graphics) {
         case Settings::FrameGenType::FlyHigh:
             short_name = tr("FlyHigh");
             break;
+        case Settings::FrameGenType::AmdFsr:
+            short_name = tr("FSR FG");
+            break;
         }
         for (int rate = multiplier->minimum(); rate <= multiplier->maximum(); ++rate) {
             choices.append({i, rate});

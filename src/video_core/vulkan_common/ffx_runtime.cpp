@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <mutex>
 #include <system_error>
 
@@ -124,47 +125,53 @@ struct Loaded : Api {
 std::mutex mutex;
 std::weak_ptr<const Loaded> current;
 
-/// Once every file checks out it isn't hashed again this session; a failed check is retried, so
+/// Once a file checks out it isn't hashed again this session; a failed check is retried, so
 /// files downloaded after a game ran are used by the next one.
-bool FilesVerified() {
-    static bool verified = false;
-    if (verified) {
+bool FileVerified(const File& file, std::string_view fallback) {
+    static std::vector<std::string_view> verified;
+    if (std::ranges::find(verified, file.name) != verified.end()) {
         return true;
     }
-    const std::filesystem::path folder = Folder();
-    for (const File& file : FILES) {
-        const std::filesystem::path path = folder / file.name;
-        std::error_code ec;
-        const char* problem = nullptr;
-        if (!std::filesystem::is_regular_file(path, ec)) {
-            problem = "missing";
-        } else if (std::filesystem::file_size(path, ec) != file.size ||
-                   !HasSha256(path, file.sha256)) {
-            problem = "not the pinned AMD FidelityFX SDK file";
-        } else if (!IsSignedByAmd(path)) {
-            problem = "not signed by AMD";
-        }
-        if (problem) {
-            LOG_INFO(Render_Vulkan, "AMD FSR 4: {} is {}; using FSR 3.1",
-                     Common::FS::PathToUTF8String(path), problem);
-            return false;
-        }
+    const std::filesystem::path path = Folder() / file.name;
+    std::error_code ec;
+    const char* problem = nullptr;
+    if (!std::filesystem::is_regular_file(path, ec)) {
+        problem = "missing";
+    } else if (std::filesystem::file_size(path, ec) != file.size ||
+               !HasSha256(path, file.sha256)) {
+        problem = "not the pinned AMD FidelityFX SDK file";
+    } else if (!IsSignedByAmd(path)) {
+        problem = "not signed by AMD";
     }
-    verified = true;
+    if (problem) {
+        LOG_INFO(Render_Vulkan, "AMD FidelityFX: {} is {}; {}", Common::FS::PathToUTF8String(path),
+                 problem, fallback);
+        return false;
+    }
+    verified.push_back(file.name);
     return true;
+}
+
+bool FilesVerified(Effect effect) {
+    const std::string_view fallback = effect == Effect::Upscaler
+                                          ? "using FSR 3.1"
+                                          : "no AMD FSR frame generation";
+    return FileVerified(FILES[0], fallback) &&
+           FileVerified(effect == Effect::Upscaler ? FILES[1] : FRAME_GENERATION_FILE, fallback);
 }
 
 } // Anonymous namespace
 
-std::shared_ptr<const Api> Acquire() {
+std::shared_ptr<const Api> Acquire(Effect effect) {
     std::scoped_lock lock{mutex};
+    // The loaded loader finds either effect next to itself, so each is checked before its first use
+    if (!FilesVerified(effect)) {
+        return nullptr;
+    }
     if (auto existing = current.lock()) {
         return existing;
     }
-    if (!FilesVerified()) {
-        return nullptr;
-    }
-    // The loader finds the upscaler next to itself.
+    // The loader finds the effects next to itself.
     const std::wstring loader = (Folder() / FILES[0].name).wstring();
     const HMODULE module = LoadLibraryExW(loader.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!module) {
@@ -178,15 +185,17 @@ std::shared_ptr<const Api> Acquire() {
         reinterpret_cast<PfnFfxCreateContext>(GetProcAddress(module, "ffxCreateContext"));
     loaded->destroy_context =
         reinterpret_cast<PfnFfxDestroyContext>(GetProcAddress(module, "ffxDestroyContext"));
+    loaded->configure =
+        reinterpret_cast<PfnFfxConfigure>(GetProcAddress(module, "ffxConfigure"));
     loaded->query = reinterpret_cast<PfnFfxQuery>(GetProcAddress(module, "ffxQuery"));
     loaded->dispatch = reinterpret_cast<PfnFfxDispatch>(GetProcAddress(module, "ffxDispatch"));
-    if (!loaded->create_context || !loaded->destroy_context || !loaded->query ||
-        !loaded->dispatch) {
-        LOG_WARNING(Render_Vulkan, "AMD FSR 4: the FidelityFX loader lacks its exports");
+    if (!loaded->create_context || !loaded->destroy_context || !loaded->configure ||
+        !loaded->query || !loaded->dispatch) {
+        LOG_WARNING(Render_Vulkan, "AMD FidelityFX: the loader lacks its exports");
         FreeLibrary(module);
         return nullptr;
     }
-    LOG_INFO(Render_Vulkan, "AMD FSR 4: FidelityFX SDK {} runtime loaded", SDK_VERSION);
+    LOG_INFO(Render_Vulkan, "AMD FidelityFX: SDK {} runtime loaded", SDK_VERSION);
     std::shared_ptr<const Loaded> shared{loaded.release(), [](const Loaded* l) {
                                              FreeLibrary(l->module);
                                              delete l;
@@ -232,7 +241,10 @@ std::weak_ptr<const Loaded> current;
 
 } // Anonymous namespace
 
-std::shared_ptr<const Api> Acquire() {
+std::shared_ptr<const Api> Acquire(Effect effect) {
+    if (effect != Effect::Upscaler) {
+        return nullptr; // fsr4-vk ports only the upscaler
+    }
     std::scoped_lock lock{mutex};
     if (auto existing = current.lock()) {
         return existing;
@@ -276,7 +288,7 @@ std::shared_ptr<const Api> Acquire() {
 
 #else
 
-std::shared_ptr<const Api> Acquire() {
+std::shared_ptr<const Api> Acquire(Effect) {
     return nullptr;
 }
 

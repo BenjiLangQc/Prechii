@@ -6,7 +6,10 @@ The FFX API headers from AMD's FidelityFX SDK 2.4.0, used by
 - Source: https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK, tag `v2.4.0`
   (commit `7539ae8b6568ad29ed78a753404351daf3b5cca7`).
 - Files, unmodified: `Kits/FidelityFX/api/include/ffx_api.h`, `ffx_api_types.h`,
-  `vk/ffx_api_vk.h` and `Kits/FidelityFX/upscalers/include/ffx_upscale.h`.
+  `vk/ffx_api_vk.h`, `Kits/FidelityFX/upscalers/include/ffx_upscale.h` and, for AMD FSR frame
+  generation (`src/video_core/renderer_vulkan/present/amd_frame_gen.cpp`),
+  `Kits/FidelityFX/framegeneration/include/ffx_framegeneration.h`,
+  `ffx_framegeneration_api_types.h` and `vk/ffx_api_framegeneration_vk.h`.
 - Licence: MIT (the SDK's `Kits/FidelityFX/docs/license.md` lists these files under its MIT
   terms; the notice is in each header).
 
