@@ -5157,6 +5157,32 @@ bool RasterizerVulkan::OcarinaTemporalEnabled() const {
     return *oot_backend != VideoCommon::OcarinaUpscaleBackend::Native;
 }
 
+void RasterizerVulkan::RefreshOcarinaUpscaler() {
+    if (!oot_backend) {
+        return;
+    }
+    const auto wanted = ResolveOcarinaUpscaler(device);
+    if (wanted == *oot_backend) {
+        return;
+    }
+    static constexpr std::array names{"the game's own", "FSR", "NVIDIA DLSS"};
+    LOG_INFO(Render_Vulkan, "Ocarina upscaler: {} -> {} (Game upscaling changed)",
+             names[static_cast<size_t>(*oot_backend)], names[static_cast<size_t>(wanted)]);
+    scheduler.Finish(); // the old upscaler's images may still be in use
+    oot_live_dlss.reset();
+    oot_backend = wanted;
+    oot_live_failed = false;
+    oot_dlss_frame.reset();
+    oot_jitter_frame.reset();
+    oot_4k_scene_frame.reset();
+    oot_effects_frame.reset();
+    oot_4k_guest_present = VK_NULL_HANDLE;
+    oot_hudless = VK_NULL_HANDLE;
+    // The game's own upscale reads textures without the FSR bias
+    texture_cache_runtime.ocarina_fsr_failed =
+        wanted == VideoCommon::OcarinaUpscaleBackend::Native;
+}
+
 void RasterizerVulkan::TrackOcarinaDraw(u64 shader_hash, bool is_indexed, bool is_indirect,
                                         u32 bone_slots) {
     TraceOcarinaSkinnedDraw(shader_hash, is_indexed, is_indirect);
@@ -6031,6 +6057,7 @@ void RasterizerVulkan::TickFrame() {
     }
     frame_dump.TickFrame();
     ++render_trace_frame;
+    RefreshOcarinaUpscaler();
     render_trace_draws = 0;
     render_trace_clears = 0;
     if (Common::DkbFrameTrace::Enabled()) {

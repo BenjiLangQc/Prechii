@@ -1005,13 +1005,12 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
     }
 #endif
     // AMD FSR frame generation's swapchain takes its own present, async compute and image acquire
-    // queues (present/amd_frame_gen.cpp), after the renderer's and Streamline's
+    // queues (present/amd_frame_gen.cpp), after the renderer's and Streamline's. Made whenever it
+    // could run, so it can be chosen while the game runs
     const auto queue_families = physical.GetQueueFamilyProperties();
     std::vector<std::vector<float>> frame_gen_priorities(queue_families.size());
     std::optional<FrameGenQueuePlan> frame_gen_plan;
-    if (surface && Settings::values.frame_gen.GetValue() &&
-        Settings::values.frame_gen_type.GetValue() == Settings::FrameGenType::AmdFsr &&
-        Settings::GetCurrentProgramID() == VideoCore::OCARINA_PROGRAM_ID &&
+    if (surface && Settings::GetCurrentProgramID() == VideoCore::OCARINA_PROGRAM_ID &&
         FfxRuntime::FrameGenerationFilePresent()) {
         std::vector<QueueFamilyTraits> traits;
         std::vector<u32> taken(queue_families.size(), 0);

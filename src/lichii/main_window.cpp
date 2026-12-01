@@ -1511,7 +1511,13 @@ void MainWindow::InitializeWidgets() {
         connect(frame_gen, &QMenu::aboutToShow, action, [this, action, type] {
             action->setChecked(Settings::values.frame_gen.GetValue() &&
                                Settings::values.frame_gen_type.GetValue() == type);
-            action->setEnabled(!emulation_running);
+            // DLSS-G loads with the game: in game, only when it was chosen at boot
+            bool enabled = true;
+#ifdef EGLANTINE_STREAMLINE
+            enabled = !emulation_running || type != Settings::FrameGenType::NvidiaDlssG ||
+                      Vulkan::Streamline::FrameGenSession();
+#endif
+            action->setEnabled(enabled);
         });
 #ifdef HAS_FLYHIGH
         if (type == Settings::FrameGenType::FlyHigh) {

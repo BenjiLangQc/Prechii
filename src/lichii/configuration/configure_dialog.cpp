@@ -2072,7 +2072,8 @@ void ConfigureDialog::BuildGraphics(int graphics) {
                 });
         SettingsPage::AddRow(picture, tr("Game upscaling"),
                              tr("Replaces the upscaler a game ships with. Only what this PC "
-                                "supports."),
+                                "supports. In game, NVIDIA DLSS needs to have been on when the "
+                                "game started."),
                              QStringLiteral("magic-wand"), Color::Accent(), segments);
     }
 
@@ -2100,7 +2101,10 @@ void ConfigureDialog::BuildGraphics(int graphics) {
             layout->addWidget(column, 0, Qt::AlignBottom);
         }
         layout->addWidget(SettingsPage::BindSetting(frame), 0, Qt::AlignBottom);
-        SettingsPage::AddRow(smooth, tr("Frame generation"), {}, QStringLiteral("film-strip"),
+        SettingsPage::AddRow(smooth, tr("Frame generation"),
+                             tr("In game, NVIDIA DLSS-G needs to have been chosen when the game "
+                                "started."),
+                             QStringLiteral("film-strip"),
                              Tints::Lavender(), control);
     }
     AddSettingRow(smooth, gfx, values.hdr_mode, tr("HDR output"),

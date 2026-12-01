@@ -15,6 +15,9 @@
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
 #include "video_core/vulkan_common/ffx_runtime.h"
 #include "video_core/vulkan_common/vulkan_device.h"
+#ifdef EGLANTINE_STREAMLINE
+#include "video_core/vulkan_common/streamline.h"
+#endif
 
 #include "api/include/vk/ffx_api_vk.h"
 // AMD's header wraps its deprecated structs in "#pragma FFX_PRAGMA_WARNING_PUSH", which clang
@@ -386,9 +389,16 @@ bool AmdFrameGen::Generating() const {
 
 bool AmdFrameGen::Wanted() {
     // Only Ocarina hands it depth, motion and the camera (vk_ocarina_camera_motion.cpp)
-    return Settings::values.frame_gen.GetValue() &&
-           Settings::values.frame_gen_type.GetValue() == Settings::FrameGenType::AmdFsr &&
-           Settings::GetCurrentProgramID() == VideoCore::OCARINA_PROGRAM_ID;
+    const bool wanted = Settings::values.frame_gen.GetValue() &&
+                        Settings::values.frame_gen_type.GetValue() ==
+                            Settings::FrameGenType::AmdFsr &&
+                        Settings::GetCurrentProgramID() == VideoCore::OCARINA_PROGRAM_ID;
+#ifdef EGLANTINE_STREAMLINE
+    // DLSS-G loaded at boot owns the swapchain
+    return wanted && !Streamline::FrameGenSession();
+#else
+    return wanted;
+#endif
 }
 
 std::optional<AmdFrameGen::Providers> AmdFrameGen::FindProviders(const Device& device) {
