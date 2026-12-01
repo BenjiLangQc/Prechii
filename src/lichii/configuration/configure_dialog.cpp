@@ -238,118 +238,6 @@ private:
     QWidget* target;
 };
 
-class ToggleSegments final : public QWidget {
-public:
-    explicit ToggleSegments(QList<std::pair<QString, QCheckBox*>> options_)
-        : options{std::move(options_)} {
-        setFixedHeight(38);
-        setFocusPolicy(Qt::StrongFocus);
-        setCursor(Qt::PointingHandCursor);
-        setMouseTracking(true);
-        for (const auto& option : options) {
-            connect(option.second, &QCheckBox::toggled, this, [this] { update(); });
-        }
-        setFixedWidth(SegmentRect(static_cast<int>(options.size()) - 1).right() + 4);
-    }
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(Color::Fill());
-        painter.drawRoundedRect(QRectF(rect()), height() / 2.0, height() / 2.0);
-        for (int i = 0; i < options.size(); ++i) {
-            const QRect segment = SegmentRect(i);
-            const bool on = options[i].second->isChecked();
-            const bool usable = options[i].second->isEnabled();
-            painter.setPen(Qt::NoPen);
-            if (on || (i == hovered && usable)) {
-                painter.setBrush(on ? Color::Accent() : Color::Fill());
-                painter.drawRoundedRect(QRectF(segment), segment.height() / 2.0,
-                                        segment.height() / 2.0);
-            }
-            if (hasFocus() && i == focused) {
-                painter.setPen(QPen(Color::Text(), 1));
-                painter.setBrush(Qt::NoBrush);
-                painter.drawRoundedRect(QRectF(segment).adjusted(-1.5, -1.5, 1.5, 1.5),
-                                        segment.height() / 2.0 + 1.5, segment.height() / 2.0 + 1.5);
-            }
-            painter.setPen(!usable ? Color::TextFaint() : on ? Color::OnAccent() : Color::Text());
-            painter.setFont(Spotlight::Font(13, on ? 600 : 500));
-            painter.drawText(segment, Qt::AlignCenter, options[i].first);
-        }
-    }
-
-    void mousePressEvent(QMouseEvent* event) override {
-        const int index = SegmentAt(event->position().toPoint());
-        if (index >= 0) {
-            focused = index;
-            Toggle(index);
-        }
-    }
-
-    void mouseMoveEvent(QMouseEvent* event) override {
-        const int index = SegmentAt(event->position().toPoint());
-        if (index != hovered) {
-            hovered = index;
-            update();
-        }
-    }
-
-    void leaveEvent(QEvent*) override {
-        hovered = -1;
-        update();
-    }
-
-    void keyPressEvent(QKeyEvent* event) override {
-        switch (event->key()) {
-        case Qt::Key_Left:
-        case Qt::Key_Right:
-            focused = std::clamp(focused + (event->key() == Qt::Key_Left ? -1 : 1), 0,
-                                 static_cast<int>(options.size()) - 1);
-            update();
-            return;
-        case Qt::Key_Space:
-        case Qt::Key_Return:
-        case Qt::Key_Enter:
-            Toggle(focused);
-            return;
-        default:
-            QWidget::keyPressEvent(event);
-        }
-    }
-
-private:
-    QRect SegmentRect(int index) const {
-        const QFontMetrics metrics(Spotlight::Font(13, 600));
-        int x = 3;
-        for (int i = 0; i < index; ++i) {
-            x += metrics.horizontalAdvance(options[i].first) + 28 + 2;
-        }
-        return QRect(x, 3, metrics.horizontalAdvance(options[index].first) + 28, 32);
-    }
-
-    int SegmentAt(const QPoint& point) const {
-        for (int i = 0; i < options.size(); ++i) {
-            if (SegmentRect(i).contains(point)) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    void Toggle(int index) {
-        if (auto* box = options[index].second; box->isEnabled()) {
-            box->click();
-        }
-    }
-
-    QList<std::pair<QString, QCheckBox*>> options;
-    int hovered = -1;
-    int focused = 0;
-};
-
 class ProfileCard final : public QAbstractButton {
 public:
     ProfileCard(const QString& name, const QPixmap& avatar_, bool current_, QColor tint_)
@@ -2141,9 +2029,10 @@ void ConfigureDialog::BuildGraphics(int graphics) {
                              Tints::Lavender(), segments);
     }
     QList<std::pair<QString, QCheckBox*>> upscalers;
+    // "Use the game's own DLSS" stays in Advanced: Ocarina of Time doesn't use it, so here it
+    // would only look like Off
     for (const auto& [setting, name] : {std::pair<const Settings::BasicSetting*, QString>{
-                                            &values.game_dlss_network, tr("Game DLSS")},
-                                        {&values.nvidia_dlss, tr("NVIDIA DLSS")},
+                                            &values.nvidia_dlss, tr("NVIDIA DLSS")},
                                         {&values.ocarina_fsr, tr("FSR 3.1")},
                                         {&values.amd_fsr4, tr("FSR 4")}}) {
         if (auto* editor = SettingsPage::Editor(gfx, *setting);
@@ -2152,11 +2041,36 @@ void ConfigureDialog::BuildGraphics(int graphics) {
         }
     }
     if (!upscalers.isEmpty()) {
+        // One upscaler replaces the game's, or none: Off
+        QStringList names{tr("Off")};
+        for (const auto& [name, box] : upscalers) {
+            names.append(name);
+        }
+        auto* segments =
+            new Spotlight::SegmentedControl(names, Spotlight::SegmentedControl::Kind::Accent, 38);
+        const auto sync = [segments, upscalers] {
+            const QSignalBlocker blocker(segments);
+            const auto on = std::ranges::find_if(
+                upscalers, [](const auto& option) { return option.second->isChecked(); });
+            segments->SetCurrentIndex(
+                on == upscalers.end() ? 0 : static_cast<int>(on - upscalers.begin()) + 1);
+        };
+        sync();
+        for (const auto& [name, box] : upscalers) {
+            connect(box, &QCheckBox::toggled, segments, sync);
+        }
+        connect(segments, &Spotlight::SegmentedControl::CurrentChanged, this,
+                [upscalers](int index) {
+                    for (int i = 0; i < upscalers.size(); ++i) {
+                        if (upscalers[i].second->isChecked() != (i + 1 == index)) {
+                            upscalers[i].second->click();
+                        }
+                    }
+                });
         SettingsPage::AddRow(picture, tr("Game upscaling"),
                              tr("Replaces the upscaler a game ships with. Only what this PC "
                                 "supports."),
-                             QStringLiteral("magic-wand"), Color::Accent(),
-                             new ToggleSegments(upscalers));
+                             QStringLiteral("magic-wand"), Color::Accent(), segments);
     }
 
     auto* smooth = settings_page->AddSection(graphics, tr("Smoothness and display"));

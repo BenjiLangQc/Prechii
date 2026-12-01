@@ -392,6 +392,7 @@ void ConfigureGraphics::Setup(const ConfigurationShared::Builder& builder, bool 
             nvidia_dlss_panel = new NvidiaDlssPanel(group);
             group_layout->addWidget(nvidia_dlss_panel);
             hold_graphics.emplace(setting->Id(), group);
+            nvidia_dlss_group = group;
         } else if (auto* options = nvidia_dlss_panel != nullptr
                                        ? nvidia_dlss_panel->findChild<QVBoxLayout*>(
                                              QStringLiteral("dlssRuntimeOptions"))
@@ -673,13 +674,18 @@ void ConfigureGraphics::UpdateAPILayout() {
 }
 
 void ConfigureGraphics::UpdateAmdFsr4Visibility() {
-    if (amd_fsr4_group == nullptr) {
-        return;
-    }
     const int device = vulkan_device_combobox->currentIndex();
-    amd_fsr4_group->setVisible(GetCurrentGraphicsBackend() == Settings::RendererBackend::Vulkan &&
-                               device >= 0 && static_cast<size_t>(device) < records.size() &&
-                               records[device].fsr4_capable);
+    const bool vulkan_device = GetCurrentGraphicsBackend() == Settings::RendererBackend::Vulkan &&
+                               device >= 0 && static_cast<size_t>(device) < records.size();
+    if (amd_fsr4_group != nullptr) {
+        amd_fsr4_group->setVisible(vulkan_device && records[device].fsr4_capable);
+    }
+    if (nvidia_dlss_group != nullptr) {
+        // DLSS runs on NVIDIA RTX cards only, as Settings::SetDlssCapableGpu tells it at boot
+        nvidia_dlss_group->setVisible(
+            vulkan_device && QString::fromStdString(records[device].name)
+                                 .contains(QStringLiteral("RTX"), Qt::CaseInsensitive));
+    }
 }
 
 void ConfigureGraphics::RetrieveVulkanDevices() {

@@ -53,9 +53,9 @@ constexpr OcarinaUpscalePass FindOcarinaUpscalePass(u64 native_key, u64 shader_h
 }
 
 /// render_scaled: a DLSS render-scale patch shrank the scene to a size FSR 3.1 takes, so FSR 3.1
-/// reconstructs it when DLSS can't run. Prechii: a GPU without DLSS gets FSR without asking, so the
-/// motion vectors and jitter work everywhere; with DLSS available, turning both off keeps the
-/// game's own upscaler.
+/// reconstructs it when DLSS can't run. Prechii: DLSS chosen where it can't run (no NVIDIA RTX, or
+/// Streamline didn't start) gives FSR too, and FSR 3.1 is on by default; with every upscaler
+/// off the game keeps its own.
 constexpr OcarinaUpscaleBackend SelectOcarinaUpscaler(bool fsr_enabled, bool dlss_enabled,
                                                     bool dlss_available, bool render_scaled,
                                                     std::string_view override) {
@@ -68,8 +68,9 @@ constexpr OcarinaUpscaleBackend SelectOcarinaUpscaler(bool fsr_enabled, bool dls
     if ((dlss_enabled || override == "dlss") && dlss_available) {
         return OcarinaUpscaleBackend::Dlss;
     }
-    return fsr_enabled || render_scaled || !dlss_available ? OcarinaUpscaleBackend::Fsr
-                                                           : OcarinaUpscaleBackend::Native;
+    return fsr_enabled || render_scaled || (dlss_enabled && !dlss_available)
+               ? OcarinaUpscaleBackend::Fsr
+               : OcarinaUpscaleBackend::Native;
 }
 
 /// Texture LOD bias added to Ocarina's mipmapped samplers while FSR upscales. AMD recommends
