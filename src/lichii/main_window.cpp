@@ -1958,8 +1958,26 @@ void MainWindow::ConnectWidgetEvents() {
             boot_in_progress || close_pending) {
             return;
         }
-        CompatibilityReporting::Dialog dialog(*report_session, this);
-        dialog.exec();
+        // Lichii's compatibility server lists Lichii builds, so Prechii reports go to its issues
+        const auto& session = *report_session;
+        const QString program_id_text =
+            QStringLiteral("%1").arg(session.program_id, 16, 16, QLatin1Char('0')).toUpper();
+        QStringList lines{
+            QStringLiteral("**Game:** %1 (%2) %3")
+                .arg(session.title, program_id_text, session.game_version),
+            QStringLiteral("**Build:** %1").arg(Brand::BuildLine()),
+            QStringLiteral("**CPU:** %1").arg(session.cpu),
+            QStringLiteral("**GPU:** %1, driver %2, %3")
+                .arg(session.gpu, session.driver, session.graphics_api),
+            QStringLiteral("**OS:** %1, %2 RAM").arg(session.os, session.ram),
+            QStringLiteral("**Updates:** %1").arg(session.updates),
+            QStringLiteral("**Mods:** %1").arg(session.mods),
+            QStringLiteral("\n**How it runs**\n_Describe it here._"),
+            QStringLiteral("\n<details><summary>Settings</summary>\n\n```\n%1\n```\n</details>")
+                .arg(session.settings),
+        };
+        QDesktopServices::openUrl(Brand::NewIssue(
+            QStringLiteral("Compatibility: %1").arg(session.title), lines.join(QLatin1Char('\n'))));
     });
     connect(game_list, &GameList::BootGame, this, &MainWindow::BootGameFromList);
     connect(game_list, &GameList::GameChosen, this, &MainWindow::OnGameListLoadFile);
@@ -2939,9 +2957,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         }
         session.mods = CompatibilityReporting::SummarizeEnabledAddons(mods);
         session.updates = CompatibilityReporting::SummarizeEnabledAddons(updates);
-        session.build = QStringLiteral("Lichii %1 (%2)")
-                            .arg(QString::fromUtf8(Common::g_build_version),
-                                 QString::fromUtf8(Common::g_scm_rev).left(12));
+        session.build = Brand::BuildLine();
 #ifdef ARCHITECTURE_x86_64
         session.cpu = QString::fromLatin1(Common::g_cpu_caps.cpu_string,
                                           sizeof(Common::g_cpu_caps.cpu_string))

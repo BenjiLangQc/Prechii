@@ -12,6 +12,7 @@
 #include <QVBoxLayout>
 #include <QtConcurrentRun>
 
+#include "lichii/brand.h"
 #include "lichii/bug_report_dialog.h"
 #include "lichii/spotlight/notice.h"
 #include "lichii/spotlight/theme.h"
@@ -80,9 +81,13 @@ BugReportDialog::BugReportDialog(Core::System& system, QWidget* parent)
         tr("Open Folder"));
     open_folder->setAutoDefault(false);
     open_folder->hide();
+    open_issue = new QPushButton(tr("Open an Issue"));
+    open_issue->setAutoDefault(false);
+    open_issue->hide();
     auto* const button_row = new QHBoxLayout;
     button_row->setContentsMargins(0, 12, 0, 0);
     button_row->addWidget(open_folder);
+    button_row->addWidget(open_issue);
     button_row->addWidget(buttons, 1);
     layout->addLayout(button_row);
 
@@ -167,6 +172,20 @@ void BugReportDialog::ShowResult(const Written& written) {
                               .arg(QString::number(written.result.dropped.size())));
     dropped_note->setHidden(written.result.dropped.empty());
     open_folder->show();
+    // The ZIP holds game textures and shaders, so the issue only names it
+    const QString text = description->toPlainText().trimmed();
+    const QString file = QString::fromStdString(written.result.path.filename().string());
+    connect(open_issue, &QPushButton::clicked, this, [text, file] {
+        const QString first_line = text.section(QLatin1Char('\n'), 0, 0).left(80);
+        QDesktopServices::openUrl(Brand::NewIssue(
+            first_line.isEmpty() ? QStringLiteral("Bug report") : first_line,
+            QStringLiteral("**What went wrong**\n%1\n\n**Build:** %2\n\n**Report ZIP:** %3 is "
+                           "saved on my PC. It holds game textures and shaders, so it is not "
+                           "attached here.")
+                .arg(text.isEmpty() ? QStringLiteral("_Describe it here._") : text,
+                     Brand::BuildLine(), file)));
+    });
+    open_issue->show();
     FitHeight();
 }
 

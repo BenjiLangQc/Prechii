@@ -4,14 +4,15 @@
 #include <cstring>
 
 #include <QRegularExpression>
+#include <QUrlQuery>
 
+#include "common/scm_rev.h"
 #include "lichii/brand.h"
 
 namespace Brand {
 
 QString Apply(QString text) {
-    static const QRegularExpression lichii{
-        QStringLiteral(R"(\bLichii\b(?!\s+(?:maintainers|catalog)\b))")};
+    static const QRegularExpression lichii{QStringLiteral(R"(\bLichii\b(?!\s+catalog\b))")};
     if (text.contains(QLatin1StringView{Name})) {
         return text;
     }
@@ -31,6 +32,25 @@ QString Translator::translate(const char* context, const char* source_text,
         text = QString::fromUtf8(source_text);
     }
     return Apply(std::move(text));
+}
+
+QUrl NewIssue(const QString& title, const QString& body) {
+    // GitHub refuses new-issue links much past 8 KB
+    constexpr qsizetype MaxBody = 6000;
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("title"), title);
+    query.addQueryItem(QStringLiteral("body"), body.size() > MaxBody
+                                                   ? body.left(MaxBody) + QStringLiteral("\n…")
+                                                   : body);
+    QUrl url{QString::fromLatin1(IssuesUrl) + QStringLiteral("/new")};
+    url.setQuery(query);
+    return url;
+}
+
+QString BuildLine() {
+    return QStringLiteral("%1 %2 (%3)")
+        .arg(QString::fromLatin1(Name), QString::fromUtf8(Common::g_build_version),
+             QString::fromUtf8(Common::g_scm_rev).left(12));
 }
 
 } // namespace Brand

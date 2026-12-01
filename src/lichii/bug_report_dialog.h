@@ -63,4 +63,5 @@ private:
     QDialogButtonBox* buttons{};
     QPushButton* save{};
     QPushButton* open_folder{};
+    QPushButton* open_issue{};
 };
