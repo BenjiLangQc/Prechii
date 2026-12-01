@@ -2824,6 +2824,14 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         QtCommon::system->ApplySettings();
     }
 
+    {
+        // DLSS needs an RTX card; elsewhere Ocarina's DLSS render scale would only lower the image
+        const u32 device = Settings::values.vulkan_device.GetValue();
+        Settings::SetDlssCapableGpu(
+            device >= vk_device_records.size() ||
+            QString::fromStdString(vk_device_records[device].name)
+                .contains(QStringLiteral("RTX"), Qt::CaseInsensitive));
+    }
     PrepareShaderPrecache(title_id, std::filesystem::path{filename.toStdU16String()});
     speed_limit_before_hotkeys.reset();
     Settings::LogSettings();

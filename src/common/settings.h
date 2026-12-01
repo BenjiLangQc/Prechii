@@ -1173,8 +1173,12 @@ void RefreshNvidiaDlssRuntimeSettings();
 NvidiaDlssRuntimeSettings GetNvidiaDlssRuntimeSettings();
 
 /// The NVIDIA DLSS quality whose render scale Ocarina of Time's built-in patch applies when the
-/// game starts: Balanced, Performance or Ultra Performance with NVIDIA DLSS on, docked.
+/// game starts: Balanced, Performance or Ultra Performance with NVIDIA DLSS on, docked, on a GPU
+/// that can run DLSS.
 std::optional<NvidiaDlssQuality> OcarinaDlssRenderScale();
+/// Whether the GPU the next game starts on can run DLSS (an RTX card). The render-scale patch is
+/// applied before the device exists, so the frontend tells it from the GPU's name.
+void SetDlssCapableGpu(bool capable);
 /// The quality whose render-scale patch the running game's main module got (none: unpatched).
 void SetAppliedOcarinaRenderScale(std::optional<NvidiaDlssQuality> quality);
 std::optional<NvidiaDlssQuality> AppliedOcarinaRenderScale();

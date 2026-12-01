@@ -5,24 +5,26 @@
 #include "video_core/ocarina_upscale.h"
 #include "video_core/fsr.h"
 
-TEST_CASE("OoT temporal backend selection is opt-in and vendor neutral", "[video_core][ocarina]") {
+TEST_CASE("OoT temporal backend selection falls back to FSR without DLSS",
+          "[video_core][ocarina]") {
     using enum VideoCommon::OcarinaUpscaleBackend;
     using VideoCommon::SelectOcarinaUpscaler;
-    CHECK(SelectOcarinaUpscaler(false, false, false, false, "") == Native);
+    CHECK(SelectOcarinaUpscaler(false, false, false, false, "") == Fsr);
     CHECK(SelectOcarinaUpscaler(false, false, true, false, "") == Native);
     CHECK(SelectOcarinaUpscaler(true, false, false, false, "") == Fsr);
     CHECK(SelectOcarinaUpscaler(true, false, true, false, "") == Fsr);
-    CHECK(SelectOcarinaUpscaler(false, true, false, false, "") == Native);
+    CHECK(SelectOcarinaUpscaler(false, true, false, false, "") == Fsr);
     CHECK(SelectOcarinaUpscaler(false, true, true, false, "") == Dlss);
     CHECK(SelectOcarinaUpscaler(true, true, false, false, "") == Fsr);
     CHECK(SelectOcarinaUpscaler(true, true, true, false, "") == Dlss);
     CHECK(SelectOcarinaUpscaler(true, true, true, false, "native") == Native);
     CHECK(SelectOcarinaUpscaler(false, true, true, false, "fsr") == Fsr);
     CHECK(SelectOcarinaUpscaler(false, false, false, false, "fsr") == Fsr);
-    CHECK(SelectOcarinaUpscaler(false, false, false, false, "dlss") == Native);
+    CHECK(SelectOcarinaUpscaler(false, false, false, false, "dlss") == Fsr);
     CHECK(SelectOcarinaUpscaler(false, false, true, false, "dlss") == Dlss);
     CHECK(SelectOcarinaUpscaler(false, true, true, false, "dlss") == Dlss);
-    CHECK(SelectOcarinaUpscaler(false, false, false, false, "garbage") == Native);
+    CHECK(SelectOcarinaUpscaler(false, false, false, false, "garbage") == Fsr);
+    CHECK(SelectOcarinaUpscaler(false, false, true, false, "garbage") == Native);
     // The DLSS render scale shrank the scene: FSR 3.1 reconstructs it when DLSS can't run.
     CHECK(SelectOcarinaUpscaler(false, true, false, true, "") == Fsr);
     CHECK(SelectOcarinaUpscaler(false, true, true, true, "") == Dlss);

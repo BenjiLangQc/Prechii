@@ -100,9 +100,18 @@ void RefreshNvidiaDlssRuntimeSettings() {
         std::memory_order_relaxed);
 }
 
+namespace {
+std::atomic<bool> dlss_capable_gpu{true};
+} // namespace
+
+void SetDlssCapableGpu(bool capable) {
+    dlss_capable_gpu.store(capable, std::memory_order_relaxed);
+}
+
 std::optional<NvidiaDlssQuality> OcarinaDlssRenderScale() {
     const auto quality = values.nvidia_dlss_quality.GetValue();
     if (!values.nvidia_dlss.GetValue() || !IsDockedMode() ||
+        !dlss_capable_gpu.load(std::memory_order_relaxed) ||
         (quality != NvidiaDlssQuality::Balanced && quality != NvidiaDlssQuality::Performance &&
          quality != NvidiaDlssQuality::UltraPerformance)) {
         return std::nullopt;
