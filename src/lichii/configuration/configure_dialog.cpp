@@ -791,7 +791,9 @@ ConfigureDialog::ConfigureDialog(QWidget* parent, HotkeyRegistry& registry_,
                 connect(combo, &QComboBox::currentIndexChanged, this, sync);
             }
         }
-        connect(sources.frame_generation, &QCheckBox::toggled, this, sync);
+        if (sources.dlss_quality != nullptr) {
+            connect(sources.dlss_quality, &QComboBox::currentIndexChanged, this, sync);
+        }
         sync();
     }
     BuildSettings();
@@ -1791,18 +1793,17 @@ ConfigureDialog::PresetSources ConfigureDialog::FindPresetSources() const {
     auto* resolution = SettingsPage::Editor(gfx, values.resolution_setup);
     auto* filter = SettingsPage::Editor(gfx, values.scaling_filter);
     auto* aa = SettingsPage::Editor(gfx, values.anti_aliasing);
-    auto* frame_gen = SettingsPage::Editor(gfx, values.frame_gen);
+    auto* dlss_quality = SettingsPage::Editor(gfx, values.nvidia_dlss_quality);
     auto* device = SettingsPage::Editor(gfx, values.vulkan_device);
-    if (!resolution || !filter || !aa || !frame_gen) {
+    if (!resolution || !filter || !aa) {
         return {};
     }
-    return {resolution->combobox, filter->combobox, aa->combobox, frame_gen->checkbox,
-            device ? device->combobox : nullptr};
+    return {resolution->combobox, filter->combobox, aa->combobox,
+            dlss_quality ? dlss_quality->combobox : nullptr, device ? device->combobox : nullptr};
 }
 
 bool ConfigureDialog::PresetSources::CanApply() const {
-    return resolution->isEnabled() && filter->isEnabled() && aa->isEnabled() &&
-           frame_generation->isEnabled();
+    return resolution->isEnabled() && filter->isEnabled() && aa->isEnabled();
 }
 
 const VkDeviceInfo::Record* ConfigureDialog::SelectedGpu(const PresetSources& sources) const {
@@ -1815,7 +1816,9 @@ int ConfigureDialog::CurrentPreset(const PresetSources& sources) const {
         static_cast<Settings::ResolutionSetup>(sources.resolution->currentData().toUInt()),
         static_cast<Settings::ScalingFilter>(sources.filter->currentData().toUInt()),
         static_cast<Settings::AntiAliasing>(sources.aa->currentData().toUInt()),
-        sources.frame_generation->isChecked(),
+        sources.dlss_quality
+            ? static_cast<Settings::NvidiaDlssQuality>(sources.dlss_quality->currentData().toUInt())
+            : Settings::NvidiaDlssQuality::Automatic,
     });
     if (selected == -1) {
         return -1;
@@ -1839,8 +1842,10 @@ void ConfigureDialog::ApplyPreset(const PresetSources& sources, int selection) {
                                     sources.filter->findData(static_cast<u32>(preset.filter)));
         SettingsPage::SetComboIndex(sources.aa,
                                     sources.aa->findData(static_cast<u32>(preset.anti_aliasing)));
-        if (sources.frame_generation->isChecked() != preset.frame_generation) {
-            sources.frame_generation->click();
+        if (sources.dlss_quality != nullptr) {
+            SettingsPage::SetComboIndex(
+                sources.dlss_quality,
+                sources.dlss_quality->findData(static_cast<u32>(preset.dlss_quality)));
         }
     }
     auto_preset = CurrentPreset(sources) == 0;
@@ -2062,9 +2067,12 @@ void ConfigureDialog::BuildGraphics(int graphics) {
                 sources.filter->currentIndex());
             preset_summary->setText(
                 selected == -1 ? tr("Custom graphics settings")
-                               : tr("%1: %2 resolution, %3, %4. Game overrides stay.")
-                                     .arg(Spotlight::PerformancePresetName(tier), resolution,
-                                          filter, sources.aa->currentText()));
+                : sources.dlss_quality
+                    ? tr("%1: DLSS %2, %3. Frame generation and game overrides stay.")
+                          .arg(Spotlight::PerformancePresetName(tier),
+                               sources.dlss_quality->currentText(), filter)
+                    : tr("%1: %2 resolution, %3. Frame generation and game overrides stay.")
+                          .arg(Spotlight::PerformancePresetName(tier), resolution, filter));
             preset_summary->show();
         };
         connect(this, &ConfigureDialog::GraphicsPresetChanged, presets_control, sync);

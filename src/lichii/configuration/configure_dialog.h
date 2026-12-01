@@ -105,7 +105,7 @@ private:
         QComboBox* resolution = nullptr;
         QComboBox* filter = nullptr;
         QComboBox* aa = nullptr;
-        QCheckBox* frame_generation = nullptr;
+        QComboBox* dlss_quality = nullptr; ///< absent without DLSS in the build
         QComboBox* device = nullptr;
 
         bool CanApply() const;

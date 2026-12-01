@@ -1447,19 +1447,25 @@ void ConfigurePerGame::AddPresetRow(QVBoxLayout* section) {
         SettingsPage::Editor(gfx, values.resolution_setup),
         SettingsPage::Editor(gfx, values.scaling_filter),
         SettingsPage::Editor(gfx, values.anti_aliasing),
-        SettingsPage::Editor(gfx, values.frame_gen),
+        SettingsPage::Editor(gfx, values.nvidia_dlss_quality),
     };
-    if (std::ranges::any_of(editors, [](const auto* editor) {
-            return editor == nullptr || editor->restore_button == nullptr;
-        }) ||
-        !editors[0]->combobox || !editors[1]->combobox || !editors[2]->combobox ||
-        !editors[3]->checkbox) {
+    // Without DLSS in the build the presets set the other three
+    const size_t editor_count =
+        Spotlight::PerformancePreset::PresetsSetDlss ? editors.size() : editors.size() - 1;
+    if (std::any_of(editors.begin(), editors.begin() + editor_count,
+                    [](const auto* editor) {
+                        return editor == nullptr || editor->restore_button == nullptr ||
+                               editor->combobox == nullptr;
+                    })) {
         return;
     }
     auto* resolution = editors[0]->combobox;
     auto* filter = editors[1]->combobox;
     auto* aa = editors[2]->combobox;
-    auto* frame_generation = editors[3]->checkbox;
+    auto* dlss_quality = Spotlight::PerformancePreset::PresetsSetDlss ? editors[3]->combobox
+                                                                      : nullptr;
+    const std::vector<ConfigurationShared::Widget*> used_editors(
+        editors.begin(), editors.begin() + editor_count);
     const auto suggested_tier = [this] {
         const int index = Settings::values.vulkan_device.GetValue();
         if (index < 0 || std::cmp_greater_equal(index, devices.size())) {
@@ -1474,11 +1480,11 @@ void ConfigurePerGame::AddPresetRow(QVBoxLayout* section) {
     choices->addItems({{}, tr("Auto"), tr("Low"), tr("Mid"), tr("High")});
     auto* summary = SettingsPage::AddRow(section, tr("Preset"),
                                          tr("Global clears resolution, scaling filter, "
-                                            "anti-aliasing and frame generation overrides."),
+                                            "anti-aliasing and DLSS quality overrides."),
                                          QStringLiteral("sliders-horizontal"),
                                          Spotlight::Color::Accent(),
                                          SettingsPage::BindCombo(choices, tr("Custom")));
-    const auto sync = [this, editors, resolution, filter, aa, frame_generation, suggested_tier,
+    const auto sync = [this, used_editors, resolution, filter, aa, dlss_quality, suggested_tier,
                        choices] {
         if (applying_preset) {
             return;
@@ -1488,11 +1494,11 @@ void ConfigurePerGame::AddPresetRow(QVBoxLayout* section) {
             global_values.resolution_setup.GetValue(true),
             global_values.scaling_filter.GetValue(true),
             global_values.anti_aliasing.GetValue(true),
-            global_values.frame_gen.GetValue(true),
+            global_values.nvidia_dlss_quality.GetValue(true),
         });
         const QStringList tiers{tr("Low"), tr("Mid"), tr("High")};
         choices->setItemText(0, tr("Global (%1)").arg(global == -1 ? tr("Custom") : tiers[global]));
-        if (std::ranges::none_of(editors, [](const auto* editor) {
+        if (std::ranges::none_of(used_editors, [](const auto* editor) {
                 return editor->property("custom").toBool();
             })) {
             auto_preset = false;
@@ -1503,22 +1509,24 @@ void ConfigurePerGame::AddPresetRow(QVBoxLayout* section) {
             static_cast<Settings::ResolutionSetup>(resolution->currentData().toUInt()),
             static_cast<Settings::ScalingFilter>(filter->currentData().toUInt()),
             static_cast<Settings::AntiAliasing>(aa->currentData().toUInt()),
-            frame_generation->isChecked(),
+            dlss_quality
+                ? static_cast<Settings::NvidiaDlssQuality>(dlss_quality->currentData().toUInt())
+                : Settings::NvidiaDlssQuality::Automatic,
         });
         auto_preset = auto_preset && tier == suggested_tier() &&
-                      std::ranges::all_of(editors, [](const auto* editor) {
+                      std::ranges::all_of(used_editors, [](const auto* editor) {
                           return editor->property("custom").toBool();
                       });
         choices->setCurrentIndex(tier == -1 ? -1 : auto_preset ? 1 : tier + 2);
     };
     connect(choices, &QComboBox::activated, this,
-            [this, editors, resolution, filter, aa, frame_generation, suggested_tier,
+            [this, used_editors, resolution, filter, aa, dlss_quality, suggested_tier,
              sync](int selection) {
                 {
                     const QScopedValueRollback applying(applying_preset, true);
                     auto_preset = selection == 1;
                     if (selection == 0) {
-                        for (auto* editor : editors) {
+                        for (auto* editor : used_editors) {
                             if (editor->property("custom").toBool()) {
                                 editor->restore_button->click();
                             }
@@ -1532,21 +1540,23 @@ void ConfigurePerGame::AddPresetRow(QVBoxLayout* section) {
                             filter, filter->findData(static_cast<u32>(preset.filter)));
                         SettingsPage::SetComboIndex(
                             aa, aa->findData(static_cast<u32>(preset.anti_aliasing)));
-                        if (frame_generation->isChecked() == preset.frame_generation) {
-                            frame_generation->click();
+                        if (dlss_quality != nullptr) {
+                            SettingsPage::SetComboIndex(
+                                dlss_quality,
+                                dlss_quality->findData(static_cast<u32>(preset.dlss_quality)));
                         }
-                        frame_generation->click();
                     }
                 }
                 sync();
             });
-    for (auto* editor : editors) {
+    for (auto* editor : used_editors) {
         SettingsPage::WatchOverride(editor, summary, sync);
     }
-    for (auto* combo : {resolution, filter, aa}) {
-        connect(combo, &QComboBox::currentIndexChanged, summary, sync);
+    for (auto* combo : {resolution, filter, aa, dlss_quality}) {
+        if (combo != nullptr) {
+            connect(combo, &QComboBox::currentIndexChanged, summary, sync);
+        }
     }
-    connect(frame_generation, &QCheckBox::toggled, summary, sync);
     sync();
 }
 

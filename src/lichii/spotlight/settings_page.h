@@ -45,22 +45,35 @@ QColor Blue();
 QColor Lavender();
 } // namespace SettingsColor
 
+/// Prechii's presets are for Ocarina of Time: its DLSS and FSR replacement needs the resolution at
+/// 1x and does its own anti-aliasing, so the tiers set DLSS's render scale instead, and frame
+/// generation stays the player's choice.
 struct PerformancePreset {
     Settings::ResolutionSetup resolution;
     Settings::ScalingFilter filter;
     Settings::AntiAliasing anti_aliasing;
-    bool frame_generation;
+    Settings::NvidiaDlssQuality dlss_quality;
 
-    bool operator==(const PerformancePreset&) const = default;
+    bool operator==(const PerformancePreset& other) const {
+        return resolution == other.resolution && filter == other.filter &&
+               anti_aliasing == other.anti_aliasing &&
+               (!PresetsSetDlss || dlss_quality == other.dlss_quality);
+    }
+
+#ifdef EGLANTINE_STREAMLINE
+    static constexpr bool PresetsSetDlss = true;
+#else
+    static constexpr bool PresetsSetDlss = false; ///< no DLSS in this build
+#endif
 };
 
 inline constexpr std::array PerformancePresets{
-    PerformancePreset{Settings::ResolutionSetup::Res3_4X, Settings::ScalingFilter::Bilinear,
-                      Settings::AntiAliasing::None, false},
+    PerformancePreset{Settings::ResolutionSetup::Res1X, Settings::ScalingFilter::Bilinear,
+                      Settings::AntiAliasing::None, Settings::NvidiaDlssQuality::Performance},
     PerformancePreset{Settings::ResolutionSetup::Res1X, Settings::ScalingFilter::ScaleForce,
-                      Settings::AntiAliasing::None, false},
-    PerformancePreset{Settings::ResolutionSetup::Res2X, Settings::ScalingFilter::Fsr,
-                      Settings::AntiAliasing::Smaa, false},
+                      Settings::AntiAliasing::None, Settings::NvidiaDlssQuality::Balanced},
+    PerformancePreset{Settings::ResolutionSetup::Res1X, Settings::ScalingFilter::Fsr,
+                      Settings::AntiAliasing::None, Settings::NvidiaDlssQuality::Automatic},
 };
 
 int PerformancePresetIndex(const PerformancePreset& values);

@@ -7147,13 +7147,14 @@ void MainWindow::UpdateInGameGraphicsSummary() {
 #endif
     const int preset = Spotlight::PerformancePresetIndex(
         {values.resolution_setup.GetValue(), values.scaling_filter.GetValue(),
-         values.anti_aliasing.GetValue(), values.frame_gen.GetValue()});
+         values.anti_aliasing.GetValue(), values.nvidia_dlss_quality.GetValue()});
     const u32 device = values.vulkan_device.GetValue();
     const int auto_tier = Spotlight::SuggestedPresetTier(
         device < vk_device_records.size() ? &vk_device_records[device] : nullptr);
     const bool preset_global = values.resolution_setup.UsingGlobal() &&
                                values.scaling_filter.UsingGlobal() &&
-                               values.anti_aliasing.UsingGlobal() && values.frame_gen.UsingGlobal();
+                               values.anti_aliasing.UsingGlobal() &&
+                               values.nvidia_dlss_quality.UsingGlobal();
     const bool auto_preset = preset_global ? config->IsAutoGraphicsPreset() : per_game_auto_preset;
     const Spotlight::InGameSummary summary{
         .renderer = text(ConfigurationShared::renderer_backend_texts_map,
