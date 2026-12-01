@@ -29,7 +29,7 @@ This is an independent fork. It is not an official Lichii release, and neither P
 
 Measured on an RTX 5080 in one spot at 4K: about 108 game frames per second with DLSS and no frame generation, 106 with FSR 3.1 and optical flow frame generation, and 92 with DLSS Frame Generation, whose frames are made on the same GPU while the game renders. AMD FSR Frame Generation isn't measured yet.
 
-Next: shader precompilation that keeps the compute shaders Lichii's "Precompile All Shaders" builds and then discards.
+Next, shader stutter on a first visit. Measured on an RTX 5080 with an empty shader cache, a few minutes across several areas built 202 compute and 2,340 graphics pipelines during play: compute took 0.4 s of the GPU thread's time and graphics 1.4 s. Lichii's "Precompile All Shaders" builds the game's compute shaders and then discards them, so keeping them would save at most that 0.4 s. Graphics pipelines need the game's draw state, so only your own play can predict them; that is where the rest of the stutter is.
 
 Nothing in this repository or its releases contains game files, keys, firmware, shader caches or recipes. Everything Prechii precompiles comes from the player's own game files on the player's own PC.
 
