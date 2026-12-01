@@ -22,9 +22,14 @@ This is an independent fork. It is not an official Lichii release, and neither P
 - **Motion vectors for every character.** Lichii gives DLSS and frame generation real motion only for the camera and Link, so moving NPCs smear. Prechii gives every skinned character its own motion.
 - **Jittered DLSS.** DLSS now gets the same sub-pixel camera jitter as FSR, so skies, sunsets and haze no longer build horizontal stripes (also sent upstream as [zortos293/Lichii#2764](https://github.com/zortos293/Lichii/pull/2764)).
 - **Fewer shader hitches.** Draws whose pipeline isn't built yet are skipped by default, and their shaders translate in the background instead of on the GPU thread. On a cold shader cache this cut frames over 100 ms from 49 to 4 on the same route, with no visible pop-in.
+- **AMD FSR Frame Generation.** AMD's own frame generation, through AMD's frame generation swapchain, fed with Ocarina's depth, the motion vectors above, the jitter and the camera. It runs on any GPU (FSR Frame Generation 3.1; RX 9000 cards get AMD's newer model), at 2×. In fullscreen 4K it also gets each frame without the HUD, so the HUD stays still in generated frames. Its DLL comes from AMD: download it with FSR 4's under Graphics, AMD FSR 4. Ported from a draft by JuliusBairaktaris ([zortos293/Lichii#831](https://github.com/zortos293/Lichii/pull/831)).
+- **FSR on every GPU.** FSR 3.1 is on by default, and NVIDIA DLSS falls back to it where DLSS can't run, so cards without DLSS still get the motion vectors and jitter. Game upscaling is one choice (Off, NVIDIA DLSS on RTX cards, FSR 3.1, FSR 4 where it runs); Off keeps the game's own upscaler.
+- **Graphics presets for Ocarina.** Low-end, Mid-range and High-end keep the resolution at 1× (which the DLSS and FSR replacement needs), leave anti-aliasing to the upscaler and frame generation to you, and set DLSS's render scale: Performance, Balanced or Automatic.
 - **Upscaler debug views** (`PRECHII_MOTION_VIEW=1` for motion, `=2` for depth near the far plane) to check what DLSS and FSR are given.
 
-Next: shader precompilation that keeps the compute shaders Lichii's "Precompile All Shaders" builds and then discards, and DLSS and FSR frame generation tuned for Ocarina of Time.
+Measured on an RTX 5080 in one spot at 4K: about 108 game frames per second with DLSS and no frame generation, 106 with FSR 3.1 and optical flow frame generation, and 92 with DLSS Frame Generation, whose frames are made on the same GPU while the game renders. AMD FSR Frame Generation isn't measured yet.
+
+Next: shader precompilation that keeps the compute shaders Lichii's "Precompile All Shaders" builds and then discards.
 
 Nothing in this repository or its releases contains game files, keys, firmware, shader caches or recipes. Everything Prechii precompiles comes from the player's own game files on the player's own PC.
 
@@ -40,7 +45,7 @@ Prechii keeps its own profile, separate from Lichii's, so the two can be install
 
 ## Issue reports
 
-Report Prechii problems on [this repository's issues](https://github.com/BenjiLangQc/Prechii/issues), not Lichii's. Include the build, game version, CPU, GPU, driver version, relevant settings and the log from the affected session, after checking it for personal information.
+Report Prechii problems on [this repository's issues](https://github.com/BenjiLangQc/Prechii/issues), not Lichii's. Include the build, game version, CPU, GPU, driver version, relevant settings and the log from the affected session, after checking it for personal information. Help, Report a Bug (Ctrl+F12) saves a report ZIP and opens an issue with your description and build filled in; a game's Submit compatibility report opens one with the game, build, hardware and settings.
 
 Do not upload game files, keys, firmware, shader caches, GPU traces, frame dumps or crash dumps: they can contain game data.
 
