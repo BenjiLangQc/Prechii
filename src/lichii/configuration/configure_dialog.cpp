@@ -2144,6 +2144,7 @@ void ConfigureDialog::BuildGraphics(int graphics) {
     for (const auto& [setting, name] : {std::pair<const Settings::BasicSetting*, QString>{
                                             &values.game_dlss_network, tr("Game DLSS")},
                                         {&values.nvidia_dlss, tr("NVIDIA DLSS")},
+                                        {&values.ocarina_fsr, tr("FSR 3.1")},
                                         {&values.amd_fsr4, tr("FSR 4")}}) {
         if (auto* editor = SettingsPage::Editor(gfx, *setting);
             editor && editor->checkbox && editor->isVisibleTo(gfx)) {
