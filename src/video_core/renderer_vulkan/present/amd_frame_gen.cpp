@@ -337,7 +337,7 @@ struct AmdFrameGen::Impl {
         desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION;
         // Ocarina's depth is [0,1], finite and not inverted; the motion is in render pixels.
         desc.flags = FFX_FRAMEGENERATION_ENABLE_ASYNC_WORKLOAD_SUPPORT |
-                     (hdr ? FFX_FRAMEGENERATION_ENABLE_HIGH_DYNAMIC_RANGE : 0U);
+                     (hdr ? u32{FFX_FRAMEGENERATION_ENABLE_HIGH_DYNAMIC_RANGE} : 0U);
         desc.displaySize = {display_size.width, display_size.height};
         // The scene is at most the display or the game's 4K output.
         desc.maxRenderSize = {(std::max)(display_size.width, 3840U),
