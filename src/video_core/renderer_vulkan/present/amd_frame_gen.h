@@ -49,7 +49,8 @@ public:
         std::array<f32, 16> view_projection{}; ///< Row-major, clip depth -1 to 1
     };
 
-    /// "AMD FSR Frame Generation" is the chosen frame generation, and frame generation is on.
+    /// "AMD FSR Frame Generation" is the chosen frame generation, frame generation is on, and
+    /// the game is Ocarina of Time.
     [[nodiscard]] static bool Wanted();
 
     /// The newest frame generation and swapchain AMD's runtime offers for this device, after

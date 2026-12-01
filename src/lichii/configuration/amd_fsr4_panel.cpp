@@ -40,7 +40,7 @@ QString PathText(const std::filesystem::path& path) {
 
 u64 DownloadSize() {
     u64 total = 0;
-    for (const FfxRuntime::File& file : FfxRuntime::FILES) {
+    for (const FfxRuntime::File& file : FfxRuntime::DOWNLOAD_FILES) {
         total += file.size;
     }
     return total;
@@ -129,19 +129,20 @@ void AmdFsr4Panel::Refresh() {
                                            static_cast<qsizetype>(FfxRuntime::PORT_LIBRARY.size())),
                          PathText(FfxRuntime::Folder()));
 #else
-    const bool ready = FfxRuntime::FilesPresent();
+    const bool ready = FfxRuntime::FilesPresent() && FfxRuntime::FrameGenerationFilePresent();
     const QString version = QString::fromUtf8(FfxRuntime::SDK_VERSION.data(),
                                               static_cast<qsizetype>(FfxRuntime::SDK_VERSION.size()));
     const QString details =
         Tr("AMD FidelityFX SDK %1. FSR 4 runs only on supported GPUs and drivers; otherwise "
-           "games use FSR 3.1.\nFolder: %2")
+           "games use FSR 3.1. AMD FSR Frame Generation (Ocarina of Time) runs on any GPU.\n"
+           "Folder: %2")
             .arg(version, PathText(FfxRuntime::Folder()));
     download_button->setToolTip(
         Tr("Download from AMD (%1 MB)").arg((DownloadSize() + (1 << 20) - 1) >> 20));
     download_button->setEnabled(!ready);
 #endif
-    status->SetMessage(ready ? Tr("Installed · FSR 4 runtime available")
-                             : Tr("FSR 4 runtime missing."),
+    status->SetMessage(ready ? Tr("Installed · FSR 4 and frame generation runtime available")
+                             : Tr("FSR 4 and frame generation runtime missing."),
                        ready ? Tone::Ready : Tone::Warning, details);
 }
 
@@ -172,8 +173,8 @@ void AmdFsr4Panel::Download() {
 
     if (!GraphicsPanel::ConfirmDownload(
             this, Tr("Download AMD FSR 4"),
-            Tr("Lichii will download amd_fidelityfx_loader_vk.dll and "
-               "amd_fidelityfx_upscaler_vk.dll "
+            Tr("Lichii will download amd_fidelityfx_loader_vk.dll, "
+               "amd_fidelityfx_upscaler_vk.dll and amd_fidelityfx_framegeneration_vk.dll "
                "from AMD's FidelityFX SDK %1 release on GitHub into %2.\n\nThese files are AMD's, "
                "under "
                "AMD's licence terms below. Lichii checks AMD's signature before using them.")
@@ -192,7 +193,7 @@ void AmdFsr4Panel::Download() {
     std::filesystem::create_directories(folder, ec);
     const u64 total = DownloadSize();
     u64 done = 0;
-    for (const FfxRuntime::File& file : FfxRuntime::FILES) {
+    for (const FfxRuntime::File& file : FfxRuntime::DOWNLOAD_FILES) {
         const std::optional<std::string> contents = Fetch(file.entry, error, [&](u64 received) {
             progress.SetValue(static_cast<int>((done + received) * 1000 / total));
             QApplication::processEvents();
@@ -255,7 +256,7 @@ void AmdFsr4Panel::Download() {
     progress.close();
     Refresh();
     GraphicsPanel::ShowResult(this, Tr("AMD FSR 4"),
-                              Tr("AMD's FSR 4 runtime is ready. It is used the next time a game "
-                                 "starts."),
+                              Tr("AMD's FSR 4 and frame generation runtime is ready. It is "
+                                 "used the next time a game starts."),
                               GraphicsPanel::Tone::Ready);
 }

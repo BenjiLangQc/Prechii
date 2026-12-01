@@ -7248,15 +7248,24 @@ void MainWindow::UpdateFrameGenButton() {
     const bool flyhigh_fallback = selected_type == Settings::FrameGenType::FlyHigh &&
                                   emulation_running &&
                                   frame_gen_state == VideoCore::FrameGenState::MissingFlyHigh;
-    const Settings::FrameGenType shown_type =
-        dlssg_fallback || flyhigh_fallback ? Settings::FrameGenType::OpticalFlow : selected_type;
+    // AMD FSR Frame Generation that doesn't present gives way to optical flow too
+    const bool amd_fallback = selected_type == Settings::FrameGenType::AmdFsr &&
+                              emulation_running &&
+                              frame_gen_state == VideoCore::FrameGenState::Running;
+    const Settings::FrameGenType shown_type = dlssg_fallback || flyhigh_fallback || amd_fallback
+                                                  ? Settings::FrameGenType::OpticalFlow
+                                                  : selected_type;
     const QString& type_text =
         ConfigurationShared::frame_gen_type_texts_map.find(shown_type)->second;
     const QString type = shown_type == Settings::FrameGenType::NvidiaDlssG
                              ? QStringLiteral("DLSS-G")
+                         : shown_type == Settings::FrameGenType::AmdFsr
+                             ? QStringLiteral("FSR FG")
                              : ConfigurationShared::TranslateMapText(translator, type_text).toUpper();
     const u32 target_rate = Settings::values.frame_gen_target_rate.GetValue();
-    const QString mode = target_rate == 0
+    // AMD's generates one frame per game frame, whatever the multiplier and target
+    const QString mode = shown_type == Settings::FrameGenType::AmdFsr ? tr("%1 ×2").arg(type)
+                         : target_rate == 0
                              ? tr("%1 ×%2").arg(type).arg(Settings::FrameGenMultiplier())
                              : tr("%1 Auto").arg(type);
     const QString target = target_rate == 0
@@ -7312,8 +7321,19 @@ void MainWindow::UpdateFrameGenButton() {
         return;
     }
 
+    if (frame_gen_state == VideoCore::FrameGenState::AmdFrameGen) {
+        frame_gen_status_text = mode;
+        frame_gen_status_action->setToolTip(
+            tr("AMD FSR Frame Generation is running: AMD's swapchain adds one frame per game "
+               "frame. The multiplier and target rate don't apply to it."));
+        return;
+    }
     const QString fallback =
-        dlssg_fallback ? tr(" NVIDIA DLSS Frame Generation can't run for this game or setup, so "
+        amd_fallback
+            ? tr(" AMD FSR Frame Generation can't run here: it needs Ocarina of Time and AMD's "
+                 "files (download them under Graphics, AMD FSR 4), and SDR or HDR10 output. "
+                 "Lichii Optical Flow runs instead; the log says why.")
+        : dlssg_fallback ? tr(" NVIDIA DLSS Frame Generation can't run for this game or setup, so "
                             "Lichii Optical Flow Frame Generation runs instead; the log says why.")
         : flyhigh_fallback
             ? tr(" FlyHigh can't run yet (its model is not downloaded, or the log says why), so "

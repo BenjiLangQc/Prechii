@@ -2898,7 +2898,14 @@ QWidget* SettingsPage::BindFrameGeneration(QWidget* graphics) {
             short_name = tr("FSR FG");
             break;
         }
+        // AMD's swapchain generates one frame per game frame
+        const bool amd_frame_gen = static_cast<Settings::FrameGenType>(
+                                       method->itemData(i).toUInt()) ==
+                                   Settings::FrameGenType::AmdFsr;
         for (int rate = multiplier->minimum(); rate <= multiplier->maximum(); ++rate) {
+            if (amd_frame_gen && rate != 2) {
+                continue;
+            }
             choices.append({i, rate});
             names.append(tr("%1 %2×").arg(method->itemText(i)).arg(rate));
             short_names.append(tr("%1 %2×").arg(short_name).arg(rate));

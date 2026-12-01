@@ -31,6 +31,13 @@ std::filesystem::path Folder() {
     return Common::FS::GetEdenPath(Common::FS::EdenPath::FidelityFxDir);
 }
 
+bool FrameGenerationFilePresent() {
+    std::error_code ec;
+    return std::filesystem::file_size(Folder() / FRAME_GENERATION_FILE.name, ec) ==
+               FRAME_GENERATION_FILE.size &&
+           !ec;
+}
+
 bool FilesPresent() {
     const std::filesystem::path folder = Folder();
     std::error_code ec;

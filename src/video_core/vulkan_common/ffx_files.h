@@ -52,11 +52,17 @@ inline constexpr File FRAME_GENERATION_FILE{
     "amd_fidelityfx_framegeneration_vk.dll", 36806928,
     "d002dabff8c5e71eaa715fc99438cd4dc81230262a7897b16bc402efec3498b4"};
 
+/// What the Graphics settings download: FSR 4 and frame generation.
+inline constexpr std::array DOWNLOAD_FILES{FILES[0], FILES[1], FRAME_GENERATION_FILE};
+
 /// The user folder's "fidelityfx" folder.
 [[nodiscard]] std::filesystem::path Folder();
 
 /// Whether every file is in Folder() with its pinned size (not hashed).
 [[nodiscard]] bool FilesPresent();
+
+/// Whether FRAME_GENERATION_FILE is in Folder() with its pinned size (not hashed).
+[[nodiscard]] bool FrameGenerationFilePresent();
 
 /// Whether a file carries a valid Authenticode signature by Advanced Micro Devices. Always false
 /// outside Windows.

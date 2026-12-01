@@ -31,6 +31,8 @@
 #include "common/settings.h"
 #include "common/settings_enums.h"
 #include "video_core/nx2_stutter_trace.h"
+#include "video_core/frame_gen_choice.h"
+#include "video_core/vulkan_common/ffx_files.h"
 #include "video_core/vulkan_common/frame_gen_queues.h"
 #include "video_core/vulkan_common/nsight_aftermath_tracker.h"
 #include "video_core/vulkan_common/vma.h"
@@ -999,7 +1001,9 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
     std::vector<std::vector<float>> frame_gen_priorities(queue_families.size());
     std::optional<FrameGenQueuePlan> frame_gen_plan;
     if (surface && Settings::values.frame_gen.GetValue() &&
-        Settings::values.frame_gen_type.GetValue() == Settings::FrameGenType::AmdFsr) {
+        Settings::values.frame_gen_type.GetValue() == Settings::FrameGenType::AmdFsr &&
+        Settings::GetCurrentProgramID() == VideoCore::OCARINA_PROGRAM_ID &&
+        FfxRuntime::FrameGenerationFilePresent()) {
         std::vector<QueueFamilyTraits> traits;
         std::vector<u32> taken(queue_families.size(), 0);
         for (u32 family = 0; family < queue_families.size(); ++family) {

@@ -9,6 +9,7 @@
 
 #include "common/logging.h"
 #include "common/settings.h"
+#include "video_core/frame_gen_choice.h"
 #include "video_core/renderer_vulkan/present/amd_frame_gen.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
@@ -379,8 +380,10 @@ AmdFrameGen::~AmdFrameGen() {
 }
 
 bool AmdFrameGen::Wanted() {
+    // Only Ocarina hands it depth, motion and the camera (vk_ocarina_camera_motion.cpp)
     return Settings::values.frame_gen.GetValue() &&
-           Settings::values.frame_gen_type.GetValue() == Settings::FrameGenType::AmdFsr;
+           Settings::values.frame_gen_type.GetValue() == Settings::FrameGenType::AmdFsr &&
+           Settings::GetCurrentProgramID() == VideoCore::OCARINA_PROGRAM_ID;
 }
 
 std::optional<AmdFrameGen::Providers> AmdFrameGen::FindProviders(const Device& device) {
