@@ -302,6 +302,9 @@ add_executable(lichii
     game/carousel.h game/carousel.cpp
 )
 
+# The resource compiler does not report the icon as a dependency
+set_source_files_properties(lichii.rc PROPERTIES OBJECT_DEPENDS ${PROJECT_SOURCE_DIR}/dist/lichii.ico)
+
 set_target_properties(lichii PROPERTIES OUTPUT_NAME "prechii")
 target_compile_definitions(lichii PRIVATE
     LICHII_USE_PENDING_RELEASE_NOTES=$<BOOL:${LICHII_USE_PENDING_RELEASE_NOTES}>)

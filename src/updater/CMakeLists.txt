@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 add_executable(lichii-updater main.cpp updater.rc ../frontend_common/update_installer.cpp)
+set_source_files_properties(updater.rc PROPERTIES OBJECT_DEPENDS ${PROJECT_SOURCE_DIR}/dist/lichii.ico)
 target_include_directories(lichii-updater PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_compile_features(lichii-updater PRIVATE cxx_std_20)
 target_link_libraries(lichii-updater PRIVATE user32 shell32)

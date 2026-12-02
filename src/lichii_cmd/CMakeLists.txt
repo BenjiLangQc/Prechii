@@ -38,6 +38,8 @@ add_executable(lichii-cmd
     ${OPENGL_SOURCES}
 )
 
+set_source_files_properties(lichii.rc PROPERTIES OBJECT_DEPENDS ${PROJECT_SOURCE_DIR}/dist/lichii.ico)
+
 target_link_libraries(lichii-cmd PRIVATE common core input_common frontend_common video_core)
 if (ENABLE_OPENGL)
     target_link_libraries(lichii-cmd PRIVATE glad)

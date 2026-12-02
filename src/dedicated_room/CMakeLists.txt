@@ -8,6 +8,7 @@ add_library(lichii-room STATIC EXCLUDE_FROM_ALL
     lichii_room.cpp
     lichii_room.h
     lichii_room.rc)
+set_source_files_properties(lichii_room.rc PROPERTIES OBJECT_DEPENDS ${PROJECT_SOURCE_DIR}/dist/lichii.ico)
 
 target_link_libraries(lichii-room PRIVATE common network)
 if (ENABLE_WEB_SERVICE)
