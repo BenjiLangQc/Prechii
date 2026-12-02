@@ -508,6 +508,7 @@ private:
     std::vector<OcarinaActorPose> oot_actors;          ///< This frame's, in draw order
     std::vector<OcarinaActorPose> oot_previous_actors; ///< Last frame's
     u64 oot_actors_frame{};
+    size_t oot_actors_dropped{}; ///< This frame's skinned draws over the cap
     /// The bones captured this frame by device address: a character's parts share one set
     std::unordered_map<u64, std::shared_ptr<const std::vector<f32>>> oot_frame_bones;
     u64 oot_frame_bones_frame{};

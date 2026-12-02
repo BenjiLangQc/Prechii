@@ -5607,17 +5607,22 @@ void RasterizerVulkan::ApplyOcarinaActor(const OcarinaActorPose& pose) {
             oot_previous_actors.clear();
         }
         oot_actors.clear();
+        oot_actors_dropped = 0;
         oot_actors_frame = render_trace_frame;
     }
     // The depth pre-pass and the color pass draw the same mesh with the same bones: keep one
-    constexpr size_t MaxActors = 128;
-    if (oot_actors.size() >= MaxActors ||
-        std::ranges::any_of(oot_actors, [&](const OcarinaActorPose& known) {
+    if (std::ranges::any_of(oot_actors, [&](const OcarinaActorPose& known) {
             return known.channel == pose.channel && known.vertex == pose.vertex &&
                    known.indices == pose.indices && known.index_count == pose.index_count &&
                    known.base_vertex == pose.base_vertex &&
                    known.bones_address == pose.bones_address;
         })) {
+        return;
+    }
+    // Hyrule Market's crowd alone has over 128 skinned draws
+    constexpr size_t MaxActors = 512;
+    if (oot_actors.size() >= MaxActors) {
+        ++oot_actors_dropped;
         return;
     }
     oot_actors.push_back(pose);
@@ -5737,6 +5742,8 @@ void RasterizerVulkan::ReadOcarinaActors(std::vector<OcarinaActorMesh>& actors) 
         }
         return sum;
     };
+    // Farther than this in one frame is a teleport or another character: camera motion
+    constexpr f64 MaxOriginStep = 100.0;
     std::vector<bool> taken(oot_previous_actors.size());
     size_t vertex_bytes{}; // read from guest memory this frame
     for (const OcarinaActorPose& now : oot_actors) {
@@ -5751,7 +5758,17 @@ void RasterizerVulkan::ReadOcarinaActors(std::vector<OcarinaActorMesh>& actors) 
                 before.bones->size() != now.bones->size()) {
                 continue;
             }
-            const f64 d = distance(*now.bones, *before.bones);
+            // Bones are relative to the origin, so copies of one model in the same pose (the
+            // market's chicken chasers) only differ by where they stand: pair by origin first
+            f64 origin_distance{};
+            for (size_t c = 0; c < 3; ++c) {
+                const f64 o = f64{now.origin[c]} - f64{before.origin[c]};
+                origin_distance += o * o;
+            }
+            if (origin_distance > MaxOriginStep * MaxOriginStep) {
+                continue;
+            }
+            const f64 d = origin_distance * 1024.0 + distance(*now.bones, *before.bones);
             if (d < best_distance) {
                 best_distance = d;
                 best = i;
@@ -5777,9 +5794,10 @@ void RasterizerVulkan::ReadOcarinaActors(std::vector<OcarinaActorMesh>& actors) 
     if (render_trace_frame % 600 == 0) {
         LOG_INFO(Render_Vulkan,
                  "Actor motion, frame {}: {} skinned draws in the scene, {} with last frame's pose "
-                 "replayed ({} KiB of meshes read from guest memory, {} meshes cached)",
-                 render_trace_frame, oot_actors.size(), actors.size(), vertex_bytes >> 10,
-                 oot_meshes.size());
+                 "replayed, {} over the cap ({} KiB of meshes read from guest memory, {} meshes "
+                 "cached)",
+                 render_trace_frame, oot_actors.size(), actors.size(), oot_actors_dropped,
+                 vertex_bytes >> 10, oot_meshes.size());
     }
 }
 
