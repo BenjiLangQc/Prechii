@@ -534,6 +534,7 @@ private:
 
     void UpdateVolumeUI();
     void UpdateStatusBar();
+    void UpdateOnlineSpeedLock();
     void ToggleInGameMenu();
     void UpdateInGameGraphicsSummary();
     void UpdateGPUAccuracyButton();
@@ -596,6 +597,7 @@ private:
         bool using_global;
     };
     std::optional<SessionSpeedLimit> speed_limit_before_hotkeys;
+    bool online_speed_was_locked = false;
 
     GRenderWindow* render_window = nullptr;
     GameList* game_list = nullptr;
@@ -680,6 +682,7 @@ private:
     bool boot_in_progress = false;
     bool mod_store_open = false;
     QMetaObject::Connection startup_qlaunch_connection;
+    QMetaObject::Connection library_launch_connection;
     bool close_pending = false;
     // The path to the game currently running
     QString current_game_path;
