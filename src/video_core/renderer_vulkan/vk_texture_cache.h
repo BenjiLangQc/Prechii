@@ -24,6 +24,7 @@
 #include "video_core/renderer_vulkan/vk_render_pass_cache.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 #include "video_core/texture_cache/depth_image_reuse.h"
+#include "video_core/texture_cache/image_allocation_pool.h"
 #include "video_core/texture_cache/image_view_base.h"
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -116,6 +117,10 @@ public:
 
     bool DepthImageReuseEnabled() const;
     bool PrepareDepthImageRetirement(bool under_pressure);
+    /// A retired render target's host image of the same format and size, or none
+    [[nodiscard]] vk::Image AcquireImageAllocation(const VideoCommon::ImageInfo& info);
+    /// Keeps a retired image's host image for the next one of its shape
+    void RecycleImage(Image& image, u64 completed_tick);
     void RetireDepthImage(Image& image);
     vk::Image AcquireDepthImage(const VideoCommon::ImageInfo& info);
 
@@ -407,6 +412,13 @@ public:
     };
     std::vector<ColorFeedbackSnapshot> color_feedback_snapshots;
     std::optional<VideoCommon::DepthImageReusePool<vk::Image>> depth_image_pool;
+    /// Ocarina of Time recreates render targets every frame where its transient targets alias
+    /// in guest memory; their host images are kept here for the next of the same shape (256 MiB
+    /// evicted half of what it recycled in Hyrule Market)
+    VideoCommon::ImageAllocationPool<vk::Image> image_allocation_pool{u64{1024} << 20, 256, 3600};
+    u64 allocation_pool_frames{};
+    u32 allocation_pool_pressure_events{};
+    u32 allocation_pool_pressure_frames{};
     u64 depth_image_pool_frames{};
 };
 
@@ -564,6 +576,9 @@ public:
     Image& operator=(Image&&) = default;
 
     void RecycleDepthImage(VideoCommon::DepthImageReusePool<vk::Image>& pool);
+    /// Hands the host image to the pool when it may hold it; true when it did
+    bool RecycleAllocation(VideoCommon::ImageAllocationPool<vk::Image>& pool, u64 completed_tick,
+                           Scheduler& scheduler);
 
     u32 HostMipLevels() const noexcept;
 

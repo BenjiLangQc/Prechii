@@ -3233,6 +3233,23 @@ void TextureCacheRuntime::RetireDepthImage(Image& image) {
     image.RecycleDepthImage(*depth_image_pool);
 }
 
+vk::Image TextureCacheRuntime::AcquireImageAllocation(const ImageInfo& info) {
+    if (resolution.up_scale != 1 || resolution.down_shift != 0) {
+        return {};
+    }
+    if (const auto key = VideoCommon::ReusableImageAllocationKey(info)) {
+        return image_allocation_pool.Acquire(*key);
+    }
+    return {};
+}
+
+void TextureCacheRuntime::RecycleImage(Image& image, u64 completed_tick) {
+    if (resolution.up_scale != 1 || resolution.down_shift != 0) {
+        return;
+    }
+    image.RecycleAllocation(image_allocation_pool, completed_tick, scheduler);
+}
+
 vk::Image TextureCacheRuntime::AcquireDepthImage(const ImageInfo& info) {
     if (depth_image_pool && DepthImageReuseEnabled()) {
         if (const auto key = DepthImageKey(info)) {
@@ -3244,6 +3261,31 @@ vk::Image TextureCacheRuntime::AcquireDepthImage(const ImageInfo& info) {
 
 void TextureCacheRuntime::TickFrame() {
     using namespace Common::Literals;
+    // Drop what the pool holds for 60 frames after memory pressure or near the budget
+    const u32 pressure_events = MemoryPressureEvents();
+    if (pressure_events != allocation_pool_pressure_events) {
+        allocation_pool_pressure_frames = 60;
+        allocation_pool_pressure_events = pressure_events;
+    }
+    if (++allocation_pool_frames % 30 == 0) {
+        const u64 budget = GetDeviceMemoryBudget();
+        const u64 used = GetDeviceMemoryUsage();
+        if (budget != 0 && (used >= budget || budget - used < 512_MiB)) {
+            allocation_pool_pressure_frames = 60;
+        }
+    }
+    image_allocation_pool.Tick(allocation_pool_pressure_frames != 0);
+    if (allocation_pool_pressure_frames != 0) {
+        --allocation_pool_pressure_frames;
+    }
+    if (allocation_pool_frames % 600 == 0) {
+        LOG_INFO(Render_Vulkan,
+                 "Image allocation reuse: {} hits, {} misses, {} recycled, {} evicted; {} "
+                 "images, {} MiB held",
+                 image_allocation_pool.Hits(), image_allocation_pool.Misses(),
+                 image_allocation_pool.Recycled(), image_allocation_pool.Evicted(),
+                 image_allocation_pool.Size(), image_allocation_pool.Bytes() >> 20);
+    }
     if (DepthImageReuseEnabled()) {
         if (!depth_image_pool) {
             depth_image_pool.emplace();
@@ -3333,6 +3375,9 @@ Image::Image(TextureCacheRuntime& runtime_, const ImageInfo& info_, GPUVAddr gpu
     const ImageInfo host = TrimmedHostInfo(device, info, host_level_offset);
     if (!layered && !sparse_tiles && !unwritten) {
         original_image = runtime_.AcquireDepthImage(host);
+        if (!original_image) {
+            original_image = runtime_.AcquireImageAllocation(host);
+        }
     }
     if (!original_image) {
         original_image = make(host, layered || sparse_tiles || unwritten,
@@ -3453,6 +3498,34 @@ Image::~Image() {
             runtime->EraseResolveShadow(*scaled_image);
         }
     }
+}
+
+bool Image::RecycleAllocation(VideoCommon::ImageAllocationPool<vk::Image>& pool,
+                              u64 completed_tick, Scheduler& scheduler_) {
+    using VideoCommon::ImageFlagBits;
+    constexpr auto unsupported =
+        ImageFlagBits::Converted | ImageFlagBits::IsDecoding | ImageFlagBits::Remapped |
+        ImageFlagBits::Unbacked | ImageFlagBits::TrimmedLevels | ImageFlagBits::Rescaled |
+        ImageFlagBits::Sparse | ImageFlagBits::SparseLayers | ImageFlagBits::SparseTiles;
+    if (True(flags & unsupported) || host_level_offset != 0 || !original_image ||
+        original_image.IsUnbacked() || sparse_layers.allocator != nullptr || scaled_image) {
+        return false;
+    }
+    const auto key = VideoCommon::ReusableImageAllocationKey(info);
+    if (!key) {
+        return false;
+    }
+    const VkImage handle = *original_image;
+    const auto memory = original_image.GetMemoryBlock();
+    if (!pool.Recycle(*key, original_image, memory.size, completed_tick,
+                      [&scheduler_](u64 tick) { return scheduler_.IsFree(tick); }, memory.block,
+                      memory.block_size)) {
+        return false;
+    }
+    if (ENABLE_MSAA_RESOLVE_CONSUME) {
+        runtime->EraseResolveShadow(handle);
+    }
+    return true;
 }
 
 void Image::RecycleDepthImage(VideoCommon::DepthImageReusePool<vk::Image>& pool) {

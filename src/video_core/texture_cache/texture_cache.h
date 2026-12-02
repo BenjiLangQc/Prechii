@@ -1381,6 +1381,9 @@ void TextureCache<P>::TickFrame() {
                     runtime.RetireDepthImage(sentenced.image);
                 }
             }
+            if constexpr (requires { runtime.RecycleImage(sentenced.image, sentenced.tick); }) {
+                runtime.RecycleImage(sentenced.image, sentenced.tick);
+            }
             gpu_sentenced_images.pop_front();
         }
         while (!retained_image_keepers.empty() &&
