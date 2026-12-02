@@ -980,7 +980,7 @@ void RasterizerVulkan::TickDrawReuse() {
 
 // Experimental adaptation of PokeDinner commit 76df4591a747: execute the reset shader's
 // indirect record writes on the host until general GPU-address translation is available.
-bool RasterizerVulkan::TryNx2IndirectReset(bool is_indexed, u32 instance_count) {
+bool RasterizerVulkan::IsNx2IndirectResetDraw(bool is_indexed, u32 instance_count) {
     static const bool enabled = [] {
         const char* value = std::getenv("EDEN_NX2_RESETFIX");
         return !value || std::string_view{value} != "0";
@@ -998,10 +998,17 @@ bool RasterizerVulkan::TryNx2IndirectReset(bool is_indexed, u32 instance_count) 
     if (!gpu_memory->IsFullyMappedRange(program + 128, sizeof(code))) {
         return false;
     }
-    gpu_memory->ReadBlock(program + 128, code.data(), sizeof(code));
-    if (!VideoCommon::NativeIndirectReset::Matches(code)) {
+    // Shader code the CPU wrote: no flush, so the back can check it while GPURender records
+    gpu_memory->ReadBlockUnsafe(program + 128, code.data(), sizeof(code));
+    return VideoCommon::NativeIndirectReset::Matches(code);
+}
+
+bool RasterizerVulkan::TryNx2IndirectReset(bool is_indexed, u32 instance_count) {
+    if (!IsNx2IndirectResetDraw(is_indexed, instance_count)) {
         return false;
     }
+    const auto& regs = maxwell3d->regs;
+    const auto& draw = maxwell3d->draw_manager.draw_state;
     VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::IndirectReset);
     FlushWork();
     gpu_memory->FlushCaching();
@@ -1971,9 +1978,8 @@ bool RasterizerVulkan::TryUnlendDraw(bool is_indexed, u32 instance_count) {
     if (regs.IsMeshEnabled() && !unlend_mesh) {
         return lend(Reason::Mesh);
     }
-    if (!is_indexed && instance_count == 1 &&
-        draw_state.topology == Maxwell::PrimitiveTopology::Points &&
-        maxwell3d->GetNativeMacroEngine().native_turing) {
+    // Only the reset program itself: other single point draws (Ocarina's particles) stay unlent
+    if (IsNx2IndirectResetDraw(is_indexed, instance_count)) {
         return lend(Reason::IndirectReset);
     }
     // A direct draw with no vertices or no instances records nothing (as Draw skips it).
