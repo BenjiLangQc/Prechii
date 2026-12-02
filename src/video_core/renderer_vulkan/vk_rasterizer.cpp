@@ -3939,7 +3939,15 @@ void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
             }
         }
     }
-    if (GpuSplit::QuerySyncOnBack()) {
+    if (GpuSplit::LendsToRender() && !gpu_memory->GpuToCpuAddress(gpu_addr)) {
+        // CounterReport writes nothing to an unmapped address: Ocarina of Time releases fences
+        // there about 1,500 times a second, each a lend for nothing
+        return;
+    }
+    if (True(flags & VideoCommon::QueryPropertiesFlags::IsAFence) && GpuSplit::LendsToRender()) {
+        // Its fence is signalled on GPURender as a lent SignalFence's is, syncing what is owed
+        NoteSyncLent();
+    } else if (GpuSplit::QuerySyncOnBack()) {
         query_sync_lent_only = true;
     }
     RENDER_LEND(Query(gpu_addr, type, flags, payload, subreport))
