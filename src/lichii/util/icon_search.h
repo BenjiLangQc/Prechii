@@ -43,6 +43,7 @@ struct ArtworkLookupResult {
     ArtworkLookupStatus status{ArtworkLookupStatus::NotFound};
     QImage image;
     std::string detail; // Never contains the API key.
+    std::string source;
 };
 
 enum class SteamGridDbArt { Square, Hero };
@@ -57,6 +58,12 @@ ArtworkLookupResult LookUpSteamGridDbArtwork(const std::string& title, const std
                                              const std::atomic_bool& cancel,
                                              bool prefer_newest = false,
                                              SteamGridDbArt art = SteamGridDbArt::Square);
+
+// Finds a game's square cover in Nintendo's European store search, which needs no key: the best
+// title match among games for the program's console (Switch 2 for 04 program IDs, else Switch).
+// Blocking, so run it off the UI thread; it stops within 20 seconds or as soon as cancel is set.
+ArtworkLookupResult LookUpNintendoStoreArtwork(const std::string& title, u64 program_id,
+                                               const std::atomic_bool& cancel);
 
 // Looks an icon up by game name on switchiconshowdown.com, falling back to SteamGridDB when the
 // user has set an API key. The search runs in the background under one 10 second deadline; errors,

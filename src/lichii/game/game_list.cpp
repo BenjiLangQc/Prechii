@@ -646,8 +646,13 @@ QString GameList::GameTitle(u64 program_id) const {
     return title;
 }
 
+static bool ArtworkLookupEnabled() {
+    return UISettings::values.nintendo_store_artwork.GetValue() ||
+           !UISettings::values.steamgriddb_api_key.GetValue().empty();
+}
+
 void GameList::QueueArtworkLookups() {
-    if (UISettings::values.steamgriddb_api_key.GetValue().empty()) {
+    if (!ArtworkLookupEnabled()) {
         return;
     }
     const std::function<void(const QStandardItem*)> visit = [&](const QStandardItem* parent) {
@@ -669,13 +674,15 @@ void GameList::QueueArtworkLookups() {
 }
 
 void GameList::QueueArtworkLookup(u64 program_id, const QString& title, bool forced) {
-    const std::string& key = UISettings::values.steamgriddb_api_key.GetValue();
-    if (program_id == 0 || title.trimmed().isEmpty() || key.empty()) {
+    if (program_id == 0 || title.trimmed().isEmpty() || !ArtworkLookupEnabled()) {
         return;
     }
-    // A new key gives the games looked up with the old one another try.
-    if (key != artwork_key) {
-        artwork_key = key;
+    // A new key or source gives the games looked up before another try.
+    const std::string sources =
+        UISettings::values.steamgriddb_api_key.GetValue() +
+        (UISettings::values.nintendo_store_artwork.GetValue() ? "|store" : "|");
+    if (sources != artwork_key) {
+        artwork_key = sources;
         artwork_attempted.clear();
     }
     if (!forced && artwork_attempted.contains(program_id)) {
@@ -733,7 +740,8 @@ void GameList::StartArtworkLookups() {
             if (result.status == ArtworkLookupStatus::Found && newest && !artwork_added &&
                 key_current) {
                 if (QtCommon::Game::SaveCustomArtwork(lookup.program_id, result.image)) {
-                    LOG_INFO(Frontend, "SteamGridDB artwork saved for {:016X}", lookup.program_id);
+                    LOG_INFO(Frontend, "Artwork from {} saved for {:016X}", result.source,
+                             lookup.program_id);
                     artwork_saved.insert(lookup.program_id);
                     ShowCustomArtwork(lookup.program_id);
                 }
@@ -750,7 +758,7 @@ void GameList::StartArtworkLookups() {
                 } else if (result.status == ArtworkLookupStatus::NotFound) {
                     reason = "no match was found";
                 }
-                LOG_INFO(Frontend, "SteamGridDB artwork lookup for {:016X} failed: {} {}",
+                LOG_INFO(Frontend, "Artwork lookup for {:016X} failed: {} {}",
                          lookup.program_id, reason, result.detail);
             }
             if (result.status == ArtworkLookupStatus::BadApiKey &&
@@ -766,7 +774,16 @@ void GameList::StartArtworkLookups() {
         const bool prefer_newest = (lookup.program_id >> 56) == 0x04;
         watcher->setFuture(QtConcurrent::run(
             &artwork_pool, [title = lookup.title.toStdString(), key = lookup.key,
-                            cancel = artwork_cancel, prefer_newest] {
+                            cancel = artwork_cancel, prefer_newest, program_id = lookup.program_id,
+                            store = UISettings::values.nintendo_store_artwork.GetValue()] {
+                ArtworkLookupResult result;
+                if (store) {
+                    result = LookUpNintendoStoreArtwork(title, program_id, *cancel);
+                    if (result.status == ArtworkLookupStatus::Found ||
+                        result.status == ArtworkLookupStatus::Cancelled || key.empty()) {
+                        return result;
+                    }
+                }
                 return LookUpSteamGridDbArtwork(title, key, *cancel, prefer_newest);
             }));
     }
@@ -851,7 +868,7 @@ void GameList::SetGameTitle(u64 program_id, const QString& title) {
     artwork_forced.remove(program_id);
     // An automatic lookup only fills a game that still has no artwork.
     std::error_code ec;
-    if (search_title.isEmpty() || UISettings::values.steamgriddb_api_key.GetValue().empty() ||
+    if (search_title.isEmpty() || !ArtworkLookupEnabled() ||
         (!forced && std::filesystem::exists(QtCommon::Game::CustomArtworkPath(program_id), ec))) {
         return;
     }
@@ -1056,8 +1073,8 @@ void GameList::AddGamePopup(Spotlight::Menu& context_menu, u64 program_id, const
     QAction* verify_integrity = dump_verify->addAction(tr("Verify integrity"));
     QMenu* artwork = group(*more, tr("Artwork"), u"image");
     artwork->menuAction()->setVisible(program_id != 0);
-    QAction* lookup_artwork = artwork->addAction(tr("Look up artwork on SteamGridDB"));
-    lookup_artwork->setEnabled(!UISettings::values.steamgriddb_api_key.GetValue().empty());
+    QAction* lookup_artwork = artwork->addAction(tr("Look up artwork online"));
+    lookup_artwork->setEnabled(ArtworkLookupEnabled());
     if (program_id != 0 && program_id == reportable_program_id) {
         auto* report = add(*more, tr("Submit compatibility report…"), u"bug");
         connect(report, &QAction::triggered, this,

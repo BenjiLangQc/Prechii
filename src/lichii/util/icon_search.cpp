@@ -161,10 +161,12 @@ constexpr std::chrono::milliseconds ConnectTimeout{5000};
 constexpr std::chrono::milliseconds ReadTimeout{8000};
 constexpr std::string_view IconSiteHost = "https://switchiconshowdown.com";
 constexpr std::string_view SgdbApiBase = "https://www.steamgriddb.com/api/v2";
+constexpr std::string_view NintendoStoreSearch = "https://searching.nintendo-europe.com/en/select";
 
 bool IsAllowedIconHost(std::string_view host) {
     return host == "switchiconshowdown.com" || host == "steamgriddb.com" ||
-           host.ends_with(".steamgriddb.com");
+           host.ends_with(".steamgriddb.com") || host == "searching.nintendo-europe.com" ||
+           host == "www.nintendo.com";
 }
 
 enum class HttpStatus { Ok, NetworkError, Timeout, Cancelled, Unauthorized };
@@ -563,6 +565,7 @@ ArtworkLookupResult LookUpSteamGridDbArtwork(const std::string& title, const std
                                              const std::atomic_bool& cancel, bool prefer_newest,
                                              SteamGridDbArt art) {
     ArtworkLookupResult out;
+    out.source = "SteamGridDB";
     // A trailing "(2026)" is not part of the name SteamGridDB knows; it says which release.
     std::string search_title = title;
     int wanted_year = 0;
@@ -706,6 +709,80 @@ ArtworkLookupResult LookUpSteamGridDbArtwork(const std::string& title, const std
             }
         }
         out.status = ArtworkLookupStatus::NotFound;
+    } catch (const std::exception& e) {
+        out.status = ArtworkLookupStatus::NetworkError;
+        out.detail = e.what();
+    }
+    return out;
+}
+
+ArtworkLookupResult LookUpNintendoStoreArtwork(const std::string& title, u64 program_id,
+                                               const std::atomic_bool& cancel) {
+    ArtworkLookupResult out;
+    out.source = "Nintendo's store";
+    // Only letters, digits and spaces reach the query, so the title can't use Solr's syntax.
+    std::string query;
+    for (const unsigned char c : title) {
+        query.push_back(std::isalnum(c) || c >= 0x80 ? static_cast<char>(c) : ' ');
+    }
+    if (std::ranges::all_of(query, [](char c) { return c == ' '; })) {
+        out.status = ArtworkLookupStatus::NotFound;
+        return out;
+    }
+    // Switch 2 program IDs start with 04, and the store lists Switch 2 games as BEE.
+    const std::string_view platform = (program_id >> 56) == 0x04 ? "BEE" : "HAC";
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{20};
+    const auto failed = [&out](const HttpResult& res) {
+        out.status = res.status == HttpStatus::Cancelled ? ArtworkLookupStatus::Cancelled
+                                                         : ArtworkLookupStatus::NetworkError;
+        out.detail = res.detail;
+        return out;
+    };
+    try {
+        const auto search = HttpGet(
+            fmt::format("{}?q={}&fq=type:GAME&fq=playable_on_txt:{}&rows=10&wt=json"
+                        "&fl=title,image_url_sq_s",
+                        NintendoStoreSearch, UrlEncode(query), platform),
+            deadline, cancel);
+        if (search.status != HttpStatus::Ok) {
+            return failed(search);
+        }
+        const auto parsed = nlohmann::json::parse(search.body, nullptr, false);
+        if (parsed.is_discarded() || !parsed.contains("response") ||
+            !parsed["response"].contains("docs") || !parsed["response"]["docs"].is_array()) {
+            out.status = ArtworkLookupStatus::NotFound;
+            return out;
+        }
+        int best_score = MinCandidateScore - 1;
+        std::string best_url;
+        for (const auto& doc : parsed["response"]["docs"]) {
+            if (!doc.is_object() || !doc.contains("title") || !doc["title"].is_string() ||
+                !doc.contains("image_url_sq_s") || !doc["image_url_sq_s"].is_string()) {
+                continue;
+            }
+            const int score = ScoreCandidateTitle(doc["title"].get<std::string>(), title);
+            if (score > best_score) {
+                best_score = score;
+                best_url = doc["image_url_sq_s"].get<std::string>();
+            }
+        }
+        if (best_url.empty()) {
+            out.status = ArtworkLookupStatus::NotFound;
+            return out;
+        }
+        const auto image = HttpGet(best_url, deadline, cancel);
+        if (image.status != HttpStatus::Ok) {
+            return failed(image);
+        }
+        QImage decoded;
+        if (!decoded.loadFromData(reinterpret_cast<const uchar*>(image.body.data()),
+                                  static_cast<int>(image.body.size()))) {
+            out.status = ArtworkLookupStatus::NotFound;
+            out.detail = "the picture could not be read";
+            return out;
+        }
+        out.status = ArtworkLookupStatus::Found;
+        out.image = std::move(decoded);
     } catch (const std::exception& e) {
         out.status = ArtworkLookupStatus::NetworkError;
         out.detail = e.what();

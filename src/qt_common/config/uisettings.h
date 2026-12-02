@@ -182,6 +182,8 @@ struct Values {
 
     // Optional key that enables the SteamGridDB icon fallback
     Setting<std::string> steamgriddb_api_key{linkage, {}, "steamgriddb_api_key", Category::Ui};
+    // Looks missing artwork up in Nintendo's store search, which needs no key
+    Setting<bool> nintendo_store_artwork{linkage, true, "nintendo_store_artwork", Category::Ui};
 
     std::string theme;
 

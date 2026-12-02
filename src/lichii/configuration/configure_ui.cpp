@@ -108,6 +108,14 @@ ConfigureUi::ConfigureUi(Core::System& system_, QWidget* parent)
     ui->setupUi(this);
     connect(ui->iidb_api_key, &QPushButton::clicked, this, [this] { IiDB::ConfigureKey(this); });
 
+    store_artwork_check = new QCheckBox(tr("Look up missing artwork in Nintendo's store"), this);
+    store_artwork_check->setToolTip(
+        tr("Games with no icon and no custom artwork get their square cover from Nintendo's "
+           "store search, which needs no key. The game's title is sent to nintendo.com. The "
+           "picture is saved as the game's custom artwork, so you can still replace it in "
+           "Configure Game."));
+    ui->GeneralVerticalLayout->addWidget(store_artwork_check);
+
     // Optional SteamGridDB artwork lookup for games without artwork; off while the key is empty.
     {
         auto* const key_layout = new QHBoxLayout;
@@ -201,6 +209,7 @@ void ConfigureUi::ApplyConfiguration() {
     UISettings::values.row_2_text_id = ui->row_2_text_combobox->currentData().toUInt();
     UISettings::values.steamgriddb_api_key =
         steamgriddb_key_edit->text().trimmed().toStdString();
+    UISettings::values.nintendo_store_artwork = store_artwork_check->isChecked();
 
     UISettings::values.enable_screenshot_save_as = ui->enable_screenshot_save_as->isChecked();
     Common::FS::SetEdenPath(Common::FS::EdenPath::ScreenshotsDir,
@@ -220,6 +229,7 @@ void ConfigureUi::RequestGameListUpdate() {
 void ConfigureUi::SetConfiguration() {
     steamgriddb_key_edit->setText(
         QString::fromStdString(UISettings::values.steamgriddb_api_key.GetValue()));
+    store_artwork_check->setChecked(UISettings::values.nintendo_store_artwork.GetValue());
     ui->theme_combobox->setCurrentIndex(
         ui->theme_combobox->findData(QString::fromStdString(UISettings::values.theme)));
     const QString language = QString::fromStdString(UISettings::values.language.GetValue());
