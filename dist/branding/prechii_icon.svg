@@ -1,31 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <g transform="translate(9 0)">
-  <!-- Prechii icon: a lowercase p like the wordmark's (square-topped stem in the wordmark's rose)
-       whose bowl is a round lychee in front of the stem: red skin with bumps, cream flesh and a
-       play-arrow seed. Master file; tools/prechii/make_assets.py renders the PNG/ICO sizes. -->
-  <!-- Stem: square top like the wordmark's p, rounded only at the bottom -->
-  <path d="M150 140 L344 140 L344 890 Q344 970 264 970 L230 970 Q150 970 150 890 Z" fill="#E8475C"/>
-  <!-- Bowl: the lychee, in front of the stem -->
-  <circle cx="556" cy="432" r="300" fill="#C8243B"/>
-  <!-- Lychee skin bumps, inside the bowl -->
-  <g fill="#E8475C">
-    <circle cx="556" cy="204" r="33"/>
-    <circle cx="690" cy="248" r="33"/>
-    <circle cx="773" cy="362" r="33"/>
-    <circle cx="773" cy="502" r="33"/>
-    <circle cx="690" cy="616" r="33"/>
-    <circle cx="556" cy="660" r="33"/>
-    <circle cx="422" cy="616" r="33"/>
-    <circle cx="339" cy="502" r="33"/>
-    <circle cx="339" cy="362" r="33"/>
-    <circle cx="422" cy="248" r="33"/>
-  </g>
-  <!-- Flesh -->
-  <circle cx="556" cy="432" r="152" fill="#FBEDE6"/>
-  <!-- Seed: a play arrow (ready before you press play) -->
-  <path transform="translate(556 432) scale(1.118)" d="M-32 -64 Q-40 -69 -40 -59 L-40 59 Q-40 69 -32 64 L64 5 Q72 0 64 -5 Z" fill="#3B1E2B"/>
+  <!-- Prechii icon: a heavy lowercase p in one red whose bowl is a halved lychee: red rind,
+       cream flesh and a dark seed, with a leaf. Master file; tools/prechii/make_assets.py
+       renders the PNG/ICO sizes. -->
+  <g transform="translate(1 20) scale(0.96)">
+  <!-- Stem, rounded at both ends -->
+  <path d="M164 246 Q164 143 266 143 Q369 143 369 246 L369 860 Q369 963 266 963 Q164 963 164 860 Z" fill="#C8243B"/>
+  <!-- Bowl: the halved lychee -->
+  <circle cx="553" cy="471" r="338" fill="#C8243B"/>
+  <circle cx="553" cy="471" r="215" fill="#FBEDE6"/>
+  <ellipse cx="553" cy="481" rx="82" ry="102" fill="#3B1E2B"/>
   <!-- Leaf -->
-  <path d="M574 140 C612 30 776 0 850 74 C744 80 666 104 612 156 Z" fill="#2E8B57"/>
-  <path d="M612 146 C666 102 742 84 818 82" fill="none" stroke="#7CC48F" stroke-width="13" stroke-linecap="round"/>
+  <path d="M594 143 C635 31 799 0 901 72 C799 82 717 102 655 174 Z" fill="#2E8B57"/>
   </g>
 </svg>
