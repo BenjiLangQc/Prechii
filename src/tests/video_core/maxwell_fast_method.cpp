@@ -2676,14 +2676,14 @@ TEST_CASE("Split front passes equal and mask acquires only on what their word se
     CHECK(acquire(Equal, 5));
     CHECK(acquire(Mask, 4));
     drains(0);
-    // Not met by what the word settles at: no work sent can change it, so it waits without a
-    // drain. A poll passes once memory meets it, without a drain.
+    // Not met by what the word settles at: it drains as before and waits. A poll passes once
+    // memory meets it, without a drain.
     const u64 operations = stats.drain_operation.load();
     const u64 settled_not_met = stats.settled_not_met.load();
     CHECK_FALSE(acquire(Equal, 6));
-    CHECK(stats.drain_operation.load() == operations);
+    CHECK(stats.drain_operation.load() == operations + 1);
     CHECK(stats.settled_not_met.load() == settled_not_met + 1);
-    drains(0);
+    drains(1);
     f.memory.Write<u32>(word, 6);
     CHECK(dma_pusher.puller.ResumeAcquire(dma_pusher));
     drains(0);
