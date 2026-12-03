@@ -108,6 +108,12 @@ struct AcquireStats {
     /// Of drain_operation: those whose word queued work may still change, by why
     std::array<std::atomic<u64>, static_cast<size_t>(AcquireUnsettled::Count)> unsettled{};
     std::atomic<u64> drain_settings{};  ///< ...the split or the accuracy settings ask for it
+    /// Of unsettled Writes: only work that may store anywhere (draws, dispatches) was queued
+    /// after the word's note, and of those, words in a semaphore region
+    std::atomic<u64> writes_anywhere_only{};
+    std::atomic<u64> writes_anywhere_region{};
+    /// Equal or mask acquires whose word settled at a value that doesn't meet them
+    std::atomic<u64> settled_not_met{};
     std::atomic<u64> drain_word{};      ///< ...the word is unmapped or on a GPU-written page
     std::atomic<u64> drain_queued{};    ///< ...a queued release to it is unknown or doesn't meet it
     std::atomic<u64> queued_unknown{};  ///< Of drain_queued: its value is unknown (a reduction)
@@ -1017,6 +1023,8 @@ public:
     struct SettledWord {
         u32 value;
         std::optional<u64> release; ///< The position the back runs the noted release by
+        /// The release lands as a fence operation: memory holds the word before it until then
+        bool fenced{};
     };
     /// What an acquire of the word at `address` (`device_address`) finds once the back ran
     /// everything sent so far, where the front knows that exactly, as FrontQmdView::WordAt values

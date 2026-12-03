@@ -126,7 +126,10 @@ enum class AcquireCheck {
     Met,         ///< By the word in memory
     MetByQueued, ///< By a release sent to the word that the back has not run yet
     NotMet,      ///< Nothing sent to the word can meet it yet
-    Drain,       ///< Drain the split and read the word as before
+    /// An equal or mask acquire whose word settled at a value that doesn't meet it: no work sent
+    /// can change it, so waiting for the back changes nothing either
+    NotMetSettled,
+    Drain, ///< Drain the split and read the word as before
 };
 
 // Checks an acquire without draining the split. The words Switch 2 syncs on only advance (NVN2
@@ -162,10 +165,13 @@ AcquireCheck CheckWithoutDrain(DmaPusher& dma_pusher, const Puller::PendingAcqui
             release = *settled->release;
             return AcquireCheck::MetByQueued;
         }
-        VideoCommon::Count(stats.drain_operation);
-        if (!settled) {
-            VideoCommon::Count(stats.unsettled[static_cast<size_t>(why)]);
+        if (settled && !settled->fenced) {
+            VideoCommon::Count(stats.settled_not_met);
+            return AcquireCheck::NotMetSettled;
         }
+        VideoCommon::Count(stats.drain_operation);
+        VideoCommon::Count(stats.unsettled[static_cast<size_t>(
+            settled ? VideoCommon::AcquireUnsettled::Fenced : why)]);
         return AcquireCheck::Drain;
     }
     if (const auto queued = split.QueuedSemaphoreWriteAt(*device)) {
@@ -207,7 +213,7 @@ void VerifyWithoutDrain(DmaPusher& dma_pusher, const Puller::PendingAcquire& acq
     const u32 word = ReadSemaphoreWord(dma_pusher, acquire.address);
     auto& stats = VideoCommon::g_acquire_stats;
     if (acquire.Matches(word)) {
-        if (decided == AcquireCheck::NotMet) {
+        if (decided == AcquireCheck::NotMet || decided == AcquireCheck::NotMetSettled) {
             VideoCommon::Count(stats.late);
         }
         return;
@@ -270,6 +276,24 @@ bool Puller::CanResumeAcquire(DmaPusher& dma_pusher) {
         VideoCommon::Count(stats.passed);
         VerifyWithoutDrain(dma_pusher, *pending_acquire, check);
         return true;
+    case AcquireCheck::NotMetSettled: {
+        // The word settled at another value: memory may still hold an older one until a fenced
+        // release lands, so it never decides. A release that meets it latches the waiter, a
+        // guest CPU store or one sent later is found by the check above.
+        if (Nx2SemaphoreWaiters::Get().Latched(this)) {
+            VideoCommon::Count(stats.latched);
+            return true;
+        }
+        VideoCommon::Count(stats.polls);
+        const auto now = std::chrono::steady_clock::now();
+        if (now - pending_acquire->last_drain >= std::chrono::milliseconds{1}) {
+            // Work only a drain finishes (the back's idle hook submits) still lands.
+            pending_acquire->last_drain = now;
+            VideoCommon::Count(stats.valve_drains);
+            DrainBack();
+        }
+        return false;
+    }
     case AcquireCheck::NotMet: {
         // A release the back ran latches the waiter. Otherwise poll again later, without waiting
         // for the back: until it runs one, nothing sent to the word meets it. Work only a drain
@@ -529,14 +553,17 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
         if (not_met) {
             VideoCommon::Count(stats.trigger_not_met);
         }
-        VideoCommon::Count(stats.drained);
-        DrainBack();
-        if (acquire.Matches(ReadSemaphoreWord(dma_pusher, acquire.address))) {
-            VideoCommon::Nx2FastDraw::NoteSync();
-            return;
-        }
-        if (not_met) {
-            VideoCommon::Count(stats.trigger_not_met_twice);
+        // A settled word no queued work changes: the channel waits at once, and the back goes on.
+        if (without_drain != AcquireCheck::NotMetSettled) {
+            VideoCommon::Count(stats.drained);
+            DrainBack();
+            if (acquire.Matches(ReadSemaphoreWord(dma_pusher, acquire.address))) {
+                VideoCommon::Nx2FastDraw::NoteSync();
+                return;
+            }
+            if (not_met) {
+                VideoCommon::Count(stats.trigger_not_met_twice);
+            }
         }
         // Registered before the fences run, so a release among them that meets the value counts
         // even if a later one overwrites it. The word in memory is watched for the guest CPU's
@@ -546,6 +573,7 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
         if (reinterpret_cast<uintptr_t>(word) % alignof(u32) != 0) {
             word = nullptr;
         }
+        const bool settled_elsewhere = without_drain == AcquireCheck::NotMetSettled;
         if (const auto device = dma_pusher.memory_manager.GpuToCpuAddress(acquire.address);
             device && !waiters.Add(this, *device, acquire.value, acquire.operation, word)) {
             if (static std::atomic<u32> full{}; full.fetch_add(1) < 8) {
@@ -555,7 +583,8 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
             }
         }
         ReleaseFences(dma_pusher);
-        if (!waiters.Latched(this) && !acquire.Matches(ReadSemaphoreWord(dma_pusher, acquire.address))) {
+        if (!waiters.Latched(this) &&
+            (settled_elsewhere || !acquire.Matches(ReadSemaphoreWord(dma_pusher, acquire.address)))) {
             pending_acquire = acquire;
             dma_pusher.suspensions.fetch_add(1, std::memory_order_release);
             VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::AcquireWaits, 1);

@@ -2676,12 +2676,14 @@ TEST_CASE("Split front passes equal and mask acquires only on what their word se
     CHECK(acquire(Equal, 5));
     CHECK(acquire(Mask, 4));
     drains(0);
-    // Not met by what the word settles at: it drains as before and waits. A poll passes once
-    // memory meets it, without a drain.
+    // Not met by what the word settles at: no work sent can change it, so it waits without a
+    // drain. A poll passes once memory meets it, without a drain.
     const u64 operations = stats.drain_operation.load();
+    const u64 settled_not_met = stats.settled_not_met.load();
     CHECK_FALSE(acquire(Equal, 6));
-    CHECK(stats.drain_operation.load() == operations + 1);
-    drains(1);
+    CHECK(stats.drain_operation.load() == operations);
+    CHECK(stats.settled_not_met.load() == settled_not_met + 1);
+    drains(0);
     f.memory.Write<u32>(word, 6);
     CHECK(dma_pusher.puller.ResumeAcquire(dma_pusher));
     drains(0);
@@ -2706,16 +2708,17 @@ TEST_CASE("Split front passes equal and mask acquires only on what their word se
     CHECK(f.memory.Read<u32>(word) == 7);
 
     // The back ran a release whose fence has yet to run: memory holds the word before it until it
-    // lands, and an acquire that drains reads memory. Passed on 8 now, the channel could pass on
-    // the 7 still there next. It drains and waits for the fence.
+    // lands. An acquire it doesn't meet drains and reads memory, as before; one it meets passes,
+    // ordered after it, as greater-or-equal acquires do.
     const u64 unlanded = unsettled(AcquireUnsettled::Fenced);
     fenced(8, true, false);
     CHECK(acquire(Equal, 7));
     drains(1);
-    CHECK_FALSE(acquire(Equal, 8));
-    CHECK(stats.by_queued.load() == by_queued);
-    drains(1);
-    CHECK(unsettled(AcquireUnsettled::Fenced) == unlanded + 2);
+    CHECK(acquire(Equal, 8));
+    CHECK(stats.by_queued.load() == by_queued + 1);
+    by_queued += 1;
+    drains(0);
+    CHECK(unsettled(AcquireUnsettled::Fenced) == unlanded + 1);
     fences.RunFence();
     CHECK(dma_pusher.puller.ResumeAcquire(dma_pusher));
     drains(0);
@@ -2727,9 +2730,11 @@ TEST_CASE("Split front passes equal and mask acquires only on what their word se
         }
     });
     semaphore(10, OneWordRelease);
-    CHECK_FALSE(acquire(Mask, 2));
-    drains(1);
-    CHECK(unsettled(AcquireUnsettled::Fenced) == unlanded + 3);
+    CHECK(acquire(Mask, 2));
+    CHECK(stats.by_queued.load() == by_queued + 1);
+    by_queued += 1;
+    drains(0);
+    CHECK(unsettled(AcquireUnsettled::Fenced) == unlanded + 1);
     release = true;
     split.Drain(VideoCommon::DrainSite::Other);
     fences.RunFence();

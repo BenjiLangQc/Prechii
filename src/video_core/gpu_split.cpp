@@ -692,9 +692,15 @@ std::optional<GpuSplit::SettledWord> GpuSplit::SettledWordAt(const Tegra::Memory
     }
     FlushState();
     // Shader stores are placed nowhere, and the back marks the pages they write GPU-written only
-    // as it runs them (NoteCacheWrite): each one sent may write the word.
-    const u64 others =
-        (std::max)(OtherWritesTarget(memory, address), (std::min)(last_any_write, write_position));
+    // as it runs them (NoteCacheWrite): each one sent may write the word. Not the words of a
+    // queue's semaphore region, which only releases write: a page there a shader ever wrote is
+    // GPU-written (above, and CheckWithoutDrain), and its acquires drain from then on.
+    const GPUVAddr page = address & ~GPUVAddr{0xfff};
+    const bool semaphore_region =
+        Tegra::Nx2IsSemaphoreRegion(page) || Tegra::Nx2IsSemaphoreRegion(page - 0x1000);
+    const u64 others = semaphore_region ? OtherWritesTarget(memory, address)
+                                        : (std::max)(OtherWritesTarget(memory, address),
+                                                     (std::min)(last_any_write, write_position));
     const auto queued = QueuedSemaphoreWriteAt(device_address);
     if (queued && (!queued->known || queued->at_least)) {
         why = AcquireUnsettled::Unknown;
@@ -704,14 +710,22 @@ std::optional<GpuSplit::SettledWord> GpuSplit::SettledWordAt(const Tegra::Memory
     if ((queued ? queued->position < others : !Ran(others)) ||
         Tegra::Nx2MayBeGpuWritten(device_address, sizeof(u32))) {
         why = AcquireUnsettled::Writes;
+        if (g_acquire_counting && !Tegra::Nx2MayBeGpuWritten(device_address, sizeof(u32))) {
+            const u64 placed = OtherWritesTarget(memory, address);
+            if (queued ? queued->position >= placed : Ran(placed)) {
+                Count(g_acquire_stats.writes_anywhere_only);
+                if (semaphore_region) {
+                    Count(g_acquire_stats.writes_anywhere_region);
+                }
+            }
+        }
         return std::nullopt;
     }
     if (queued) {
-        if (queued->fenced) {
-            why = AcquireUnsettled::Fenced;
-            return std::nullopt;
-        }
-        return SettledWord{queued->payload, queued->position};
+        // A fenced release lands once the host GPU ran what was sent before it, and memory holds
+        // the word before it until then: its value meets an acquire as for greater-or-equal ones
+        // (CheckWithoutDrain), and one it doesn't meet reads memory after a drain, as before.
+        return SettledWord{queued->payload, queued->position, queued->fenced};
     }
     const u32 guest = memory.Read<u32>(address);
     if (Tegra::Nx2ListIndirect::IsPlaceholder(guest)) {
@@ -1928,6 +1942,12 @@ void GpuSplit::ReportAcquire() {
              unsettled[1], unsettled[2], unsettled[3], unsettled[4], drain_settings, drain_word,
              drain_queued, polls, acquire_polls, list_polls, back_waits, back_sleeps, spin_ms,
              early_publishes, settles);
+    LOG_INFO(HW_GPU,
+             "Acquire drains in 10 s: {} on a word settled at a value that doesn't meet them; {} "
+             "with other writes queued only by work that may store anywhere ({} of them in a "
+             "semaphore region)",
+             take(stats.settled_not_met), take(stats.writes_anywhere_only),
+             take(stats.writes_anywhere_region));
     LOG_INFO(HW_GPU,
              "GPU thread waits for suspended channels in 10 s: {} in hardware, {} in the OS, {} "
              "ended by a wake, {} by a store to a semaphore word; channels that moved without "
