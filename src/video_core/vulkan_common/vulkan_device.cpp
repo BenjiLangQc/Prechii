@@ -1091,7 +1091,10 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
     functions.vkAllocateMemory = TimedAllocateMemory;
     functions.vkFreeMemory = TimedFreeMemory;
 
-    VmaAllocatorCreateFlags flags = VMA_ALLOCATOR_CREATE_EXTERNALLY_SYNCHRONIZED_BIT;
+    // VMA takes its own locks: the GPU back thread, GPURender, the image reaper and the texture
+    // workers create and free memory at once, and unsynchronized calls corrupted its free lists
+    // (crash in VmaBlockMetadata_TLSF::RemoveFreeBlock, stretched textures before it).
+    VmaAllocatorCreateFlags flags = 0;
     if (extensions.memory_budget) {
         flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
     }
