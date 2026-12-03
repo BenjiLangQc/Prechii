@@ -20,6 +20,7 @@
 #include "common/logging.h"
 #include "common/cpu_features.h"
 #include "common/spin_recursive_mutex.h"
+#include "common/nx2_timeline.h"
 #include "common/thread_cpu_clock.h"
 #include "video_core/nx2_stutter_trace.h"
 
@@ -221,6 +222,10 @@ public:
             data.gpu_wait_ns[static_cast<size_t>(parent)] += elapsed;
             ++data.gpu_wait_count[static_cast<size_t>(parent)];
         }
+        // Zones under ~1 us (a macro, a register write) would fill the buffers in milliseconds.
+        if (Common::Nx2Timeline::Recording() && elapsed >= 4096) [[unlikely]] {
+            Common::Nx2Timeline::Slice(zone_names[index], start, end);
+        }
         if (traced) {
             // Time outside every zone is no zone's: it may be a wait no zone covers.
             StutterTrace::Close(outer, end,
@@ -319,8 +324,12 @@ inline void Add(Counter counter, u64 amount) {
 inline void AddDrain(DrainSite site, u64 start) {
     if (Enabled()) {
         const auto index = static_cast<size_t>(site);
-        t_data.drain_ns[index] += Ticks() - start;
+        const u64 end = Ticks();
+        t_data.drain_ns[index] += end - start;
         ++t_data.drain_count[index];
+        if (Common::Nx2Timeline::Recording()) [[unlikely]] {
+            Common::Nx2Timeline::Slice(drain_site_names[index], start, end);
+        }
     }
 }
 

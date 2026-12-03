@@ -19,6 +19,7 @@
 
 #include "video_core/renderer_vulkan/vk_query_cache.h"
 
+#include "common/nx2_timeline.h"
 #include "common/logging.h"
 #include "common/settings.h"
 #include "common/dkb_cpu_trace.h"
@@ -216,6 +217,7 @@ u64 Scheduler::Flush(VkSemaphore signal_semaphore, VkSemaphore wait_semaphore,
     CountProfileSite("Submits", location.file_name(), location.line());
     // When flushing, we only send data to the worker thread; no waiting is necessary.
     const u64 signal_value = SubmitExecution(signal_semaphore, wait_semaphore);
+    Common::Nx2Timeline::Instant("submit", signal_value);
     AllocateNewContext();
     submitted_serial = record_serial;
     last_flush = std::chrono::steady_clock::now();

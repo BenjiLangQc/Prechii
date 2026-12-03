@@ -28,6 +28,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/nx2_timeline.h"
 #include "common/alignment.h"
 #include "common/display_hdr.h"
 #include "common/div_ceil.h"
@@ -2091,6 +2092,10 @@ private:
         ++m_presents;
         if (Kernel::Nx2ThreadStats::g_enabled) {
             Kernel::Nx2ThreadStats::OnPresent(&ctx.GetThread());
+        }
+        if (Common::Nx2Timeline::g_enabled) [[unlikely]] {
+            Common::Nx2Timeline::Instant("present", m_presents);
+            Common::Nx2Timeline::Poll();
         }
         if (Common::DkbFrameTrace::Enabled()) {
             m_vsync->trace_present.store(m_presents, std::memory_order_relaxed);

@@ -5,6 +5,7 @@
 
 #include <bit>
 
+#include "common/nx2_timeline.h"
 #include "common/assert.h"
 #include "common/bit_util.h"
 #include "common/fiber.h"
@@ -354,6 +355,9 @@ void KScheduler::SwitchThread(KernelCore& kernel, KThread* next_thread) {
         cur_process->AddCpuTime(tick_diff);
     }
     m_last_context_switch_time = cur_tick;
+    if (Common::Nx2Timeline::g_enabled) [[unlikely]] {
+        Common::Nx2Timeline::CoreSwitch(static_cast<u32>(m_core_id), cur_thread->GetThreadId());
+    }
     if (Nx2ThreadStats::g_enabled) {
         Nx2ThreadStats::OnSwitch(cur_thread, next_thread, cur_tick, tick_diff);
     }

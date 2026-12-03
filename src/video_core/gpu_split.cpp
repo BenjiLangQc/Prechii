@@ -23,6 +23,7 @@
 #include <cstring>
 #include <string>
 
+#include "common/nx2_timeline.h"
 #include "common/assert.h"
 #include "common/dkb_cpu_trace.h"
 #include "common/logging.h"
@@ -1252,7 +1253,11 @@ void GpuSplit::LendRenderCall(const std::source_location& site, void (*call)(voi
                               void* argument) {
     CheckRenderLocks();
     const Nx2Profile::Scope scope{Nx2Profile::Zone::SplitWait};
+    const u64 lend_start = Common::Nx2Timeline::Recording() ? Common::Nx2Timeline::Ticks() : 0;
     const bool parked = render_follower->Lend(back_entry_start, call, argument);
+    if (lend_start != 0) {
+        Common::Nx2Timeline::Slice(site.function_name(), lend_start, Common::Nx2Timeline::Ticks());
+    }
     render_parks += parked ? 1 : 0;
     lend_sites.Note(site, parked);
     // GPURender's raise after the lent packet may have read the back's position from before it
