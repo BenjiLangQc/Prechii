@@ -673,9 +673,9 @@ std::optional<GpuSplit::SettledWord> GpuSplit::SettledWordAt(const Tegra::Memory
         why = AcquireUnsettled::Unknown;
         return std::nullopt;
     }
-    auto& shadow = Tegra::Nx2MirrorShadow::Get();
-    // Mirrored releases into a diverted word change what acquires read there without a note.
-    if (memory.OverlapsSyncpointShim(address, sizeof(u32)) || shadow.Diverts(device_address)) {
+    // Mirrored releases into a word the mirror shadow diverts are noted with their value, and
+    // acquires read it from the shadow once they landed (below).
+    if (memory.OverlapsSyncpointShim(address, sizeof(u32))) {
         why = AcquireUnsettled::Elsewhere;
         return std::nullopt;
     }
@@ -711,7 +711,8 @@ std::optional<GpuSplit::SettledWord> GpuSplit::SettledWordAt(const Tegra::Memory
         why = AcquireUnsettled::Writes;
         return std::nullopt;
     }
-    return SettledWord{shadow.Read(device_address, guest).value_or(guest), std::nullopt};
+    return SettledWord{
+        Tegra::Nx2MirrorShadow::Get().Read(device_address, guest).value_or(guest), std::nullopt};
 }
 
 GpuSplit::FencedHold GpuSplit::TrackFencedWrite() {

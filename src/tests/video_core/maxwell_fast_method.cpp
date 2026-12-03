@@ -2077,6 +2077,12 @@ public:
     void Query(GPUVAddr address, VideoCommon::QueryType, VideoCommon::QueryPropertiesFlags flags,
                u32 payload, u32) override {
         if (False(flags & VideoCommon::QueryPropertiesFlags::IsAFence)) {
+            const auto device = memory.GpuToCpuAddress(address);
+            if (True(flags & VideoCommon::QueryPropertiesFlags::Nx2Mirror) && device &&
+                Tegra::Nx2MirrorShadow::Get().Diverts(*device)) {
+                Tegra::Nx2MirrorShadow::Get().Set(*device, payload, memory.Read<u32>(address));
+                return;
+            }
             memory.Write<u32>(address, payload);
             return;
         }
@@ -2811,15 +2817,36 @@ TEST_CASE("Split front passes equal and mask acquires only on what their word se
     CHECK(dma_pusher.puller.ResumeAcquire(dma_pusher));
     drains(0);
 
-    // GPU acquires read a word mirrored releases go beside from the mirror shadow.
-    const u64 elsewhere = unsettled(AcquireUnsettled::Elsewhere);
-    Tegra::Nx2AddSemaphoreRegion(word & ~GPUVAddr{0xfff});
-    Tegra::Nx2MirrorShadow::Get().NoteDirectRelease(word_device, word);
-    CHECK(acquire(Equal, 11));
-    drains(1);
-    CHECK(unsettled(AcquireUnsettled::Elsewhere) == elsewhere + 1);
+    // GPU acquires read a word mirrored releases go beside from the mirror shadow: a mirrored
+    // release decides as a direct one does, and once it landed, the shadow does.
+    constexpr GPUVAddr first = MappedPages::gpu_address;
+    constexpr DAddr first_device = MappedPages::device_address;
+    const auto acquire_first = [&](u32 value) {
+        semaphore_at(first, value, Equal);
+        return !dma_pusher.puller.HasPendingAcquire();
+    };
+    Tegra::Nx2AddSemaphoreRegion(first);
+    Tegra::Nx2MirrorShadow::Get().NoteDirectRelease(first_device, first);
+    f.memory.Write<u32>(first, 3);
+    CHECK(acquire_first(3));
+    drains(0);
+    release = false;
+    split.Defer([&release, before = stats.drained.load()] {
+        while (VideoCommon::g_acquire_stats.drained.load() == before && !release.load()) {
+            std::this_thread::yield();
+        }
+    });
+    semaphore(12, WideRelease); // Mirrored from the second page into first
+    split.Publish();
+    CHECK(acquire_first(12));
+    drains(0);
+    release = true;
+    split.Drain(VideoCommon::DrainSite::Other);
+    CHECK(f.memory.Read<u32>(first) == 3);
+    CHECK(acquire_first(12));
+    drains(0);
     Tegra::Nx2MirrorShadow::Get().Clear();
-    Tegra::Nx2RemoveSemaphoreRegion(word & ~GPUVAddr{0xfff});
+    Tegra::Nx2RemoveSemaphoreRegion(first);
 
     // A list word the back owes reads as its placeholder until it lands (Nx2NoteOwedListWord),
     // bit 31 set: what memory holds there decides nothing.
