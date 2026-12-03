@@ -77,7 +77,13 @@ void DrainBack() {
 // The fence manager records into the scheduler and downloads the CPU's writes over GPU data:
 // the back's state, which a drained back still uses from its idle hook (it submits).
 void ReleaseFences(DmaPusher& dma_pusher) {
-    VideoCommon::GpuSplit::Get().Run(
+    auto& split = VideoCommon::GpuSplit::Get();
+    if (split.SoftReleases()) {
+        // The back would return at once (RasterizerVulkan::ReleaseFences): the fencing thread
+        // runs the fences' operations, and the wait for the back cost a round trip for nothing.
+        return;
+    }
+    split.Run(
         [rasterizer = dma_pusher.rasterizer] { rasterizer->ReleaseFences(); },
         VideoCommon::DrainSite::FenceRelease);
 }

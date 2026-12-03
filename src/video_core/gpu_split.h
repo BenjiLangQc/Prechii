@@ -342,6 +342,10 @@ public:
     [[nodiscard]] static bool SoftReleasesOnBack() {
         return on_back_thread && instance.soft_release_e;
     }
+    /// The front: whether an unforced ReleaseFences sent to the back would return there.
+    [[nodiscard]] bool SoftReleases() const {
+        return active && soft_release_e;
+    }
     void NoteSoftRelease() {
         ++soft_releases;
     }
